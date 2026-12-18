@@ -1,0 +1,13 @@
+.DS_Store
+xcuserdata/
+*.xcuserstate
+DerivedData/
+build/
+node_modules/
+.env
+.env.*
+.vercel/
+.localdb/
+*.mobileprovision
+*.p12
+*.p8

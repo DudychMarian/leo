@@ -1,0 +1,14 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/estimate.ts": {
+      "maxDuration": 150
+    },
+    "api/sync.ts": {
+      "maxDuration": 60
+    },
+    "api/photos/[id].ts": {
+      "maxDuration": 30
+    }
+  }
+}

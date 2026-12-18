@@ -1,0 +1,7 @@
+{
+  "images" : [
+    { "filename" : "leo-logo.png", "idiom" : "universal" },
+    { "appearances" : [ { "appearance" : "luminosity", "value" : "dark" } ], "filename" : "leo-logo-dark.png", "idiom" : "universal" }
+  ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}

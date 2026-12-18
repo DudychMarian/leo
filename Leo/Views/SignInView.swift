@@ -10,7 +10,7 @@ struct SignInView: View {
     var body: some View {
         VStack(spacing: 0) {
             Spacer()
-            Image("LeoLogo")
+            Image("AbstractHero")
                 .resizable()
                 .scaledToFit()
                 .frame(width: 180)

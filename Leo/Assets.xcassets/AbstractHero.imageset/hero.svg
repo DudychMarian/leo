@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 200" width="480" height="400" role="img" aria-label="Leo">
+  <title>Leo</title>
+  <circle cx="122" cy="104" r="66" fill="#2F01FF"/>
+  <path d="M28,170 A44,44 0 0 1 116,170 Z" fill="#F5AD1A"/>
+  <path d="M214,30 L214,96 A66,66 0 0 1 148,30 Z" fill="#ED4A78"/>
+  <circle cx="190" cy="158" r="20" fill="#B84DED"/>
+  <circle cx="138" cy="88" r="16" fill="#FFFFFF" opacity=".9"/>
+  <g fill="#7D6BFF">
+    <circle cx="34" cy="34" r="4"/><circle cx="50" cy="34" r="4"/><circle cx="66" cy="34" r="4"/>
+    <circle cx="34" cy="50" r="4"/><circle cx="50" cy="50" r="4"/><circle cx="66" cy="50" r="4"/>
+    <circle cx="34" cy="66" r="4"/><circle cx="50" cy="66" r="4"/><circle cx="66" cy="66" r="4"/>
+  </g>
+</svg>

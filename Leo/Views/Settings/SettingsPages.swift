@@ -46,7 +46,7 @@ struct BiasView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Image("LeoLogo")
+                Image("AbstractPaw")
                     .resizable()
                     .scaledToFit()
                     .frame(height: 90)

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 300 120" width="600" height="240" role="img" aria-label="Health">
+  <title>Health</title>
+  <rect x="18" y="44" width="70" height="32" rx="16" fill="#2F01FF"/>
+  <circle cx="122" cy="60" r="24" fill="#F5AD1A"/>
+  <path d="M158,84 A30,30 0 0 1 218,84 Z" fill="#ED4A78"/>
+  <rect x="232" y="34" width="44" height="44" rx="12" fill="#B84DED" transform="rotate(12 254 56)"/>
+  <circle cx="122" cy="60" r="8" fill="#FFFFFF" opacity=".9"/>
+  <circle cx="70" cy="24" r="5" fill="#7D6BFF"/><circle cx="196" cy="30" r="5" fill="#7D6BFF"/><circle cx="270" cy="100" r="5" fill="#7D6BFF"/>
+</svg>

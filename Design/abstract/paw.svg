@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 180" width="400" height="360" role="img" aria-label="Leo">
+  <title>Leo</title>
+  <path d="M100,92 C132,92 158,122 158,146 C158,166 140,170 122,164 C110,160 90,160 78,164 C60,170 42,166 42,146 C42,122 68,92 100,92 Z" fill="#2F01FF"/>
+  <ellipse cx="38" cy="82" rx="17" ry="21" fill="#ED4A78" transform="rotate(-20 38 82)"/>
+  <ellipse cx="76" cy="44" rx="18" ry="23" fill="#F5AD1A" transform="rotate(-6 76 44)"/>
+  <ellipse cx="124" cy="44" rx="18" ry="23" fill="#B84DED" transform="rotate(6 124 44)"/>
+  <ellipse cx="162" cy="82" rx="17" ry="21" fill="#7D6BFF" transform="rotate(20 162 82)"/>
+</svg>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 260 168" width="520" height="336" role="img" aria-label="Goals">
+  <title>Goals</title>
+  <path d="M91.7,117.2 A62,62 0 1 1 208.3,117.2" fill="none" stroke="#ED4A78" stroke-width="16" stroke-linecap="round"/>
+  <path d="M112.4,82.3 A40,40 0 1 1 136.3,133.6" fill="none" stroke="#F5AD1A" stroke-width="16" stroke-linecap="round"/>
+  <path d="M141.0,111.6 A18,18 0 1 1 165.6,87.0" fill="none" stroke="#B84DED" stroke-width="16" stroke-linecap="round"/>
+  <circle cx="236" cy="30" r="10" fill="#2F01FF"/>
+  <circle cx="44" cy="140" r="6" fill="#7D6BFF"/>
+</svg>

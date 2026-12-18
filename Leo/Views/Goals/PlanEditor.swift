@@ -317,7 +317,7 @@ struct PlanEditor: View {
     private var thoughtsCard: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                Image("LeoLogo").resizable().scaledToFit().frame(width: 30, height: 30)
+                Image("AbstractSpark").resizable().scaledToFit().frame(width: 28, height: 28).accessibilityHidden(true)
                 Text("Leo's thoughts").font(.headline)
             }
             ForEach(thoughts.indices, id: \.self) { index in

@@ -329,10 +329,10 @@ struct MacroSplitSheet: View {
         let isGood = !list.contains { $0.icon == "exclamationmark.triangle.fill" }
         return VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 12) {
-                Image("LeoLogo")
+                Image("AbstractSpark")
                     .resizable()
                     .scaledToFit()
-                    .padding(4)
+                    .padding(7)
                     .frame(width: 40, height: 40)
                     .background(Color.leoCard, in: .circle)
                     .overlay(Circle().strokeBorder(Color.primary.opacity(0.1)))

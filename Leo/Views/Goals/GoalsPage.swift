@@ -97,7 +97,7 @@ struct GoalsPage: View {
                 Text("Your plan")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Color.accentColor)
-                Image("LeoLogo")
+                Image("AbstractGoals")
                     .resizable()
                     .scaledToFit()
                     .frame(width: 130, height: 84)

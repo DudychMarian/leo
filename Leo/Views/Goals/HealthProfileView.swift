@@ -33,7 +33,7 @@ struct ProfileEditor: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
-                Image("LeoLogo")
+                Image("AbstractHealth")
                     .resizable()
                     .scaledToFit()
                     .frame(height: 70)

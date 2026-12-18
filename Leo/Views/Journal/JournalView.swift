@@ -82,6 +82,22 @@ struct JournalView: View {
 
     private var dayTotal: Nutrition { dayMeals.reduce(.zero) { $0 + $1.nutrition } }
 
+    @AppStorage(GoalKeys.calories) private var calorieGoal = GoalKeys.defaultCalories
+    @AppStorage(GoalKeys.carbs) private var carbsGoal = GoalKeys.defaultCarbs
+    @AppStorage(GoalKeys.protein) private var proteinGoal = GoalKeys.defaultProtein
+    @AppStorage(GoalKeys.fat) private var fatGoal = GoalKeys.defaultFat
+
+    /// What the Home Screen and Lock Screen widgets show: today, whichever day is open here.
+    private var todaySnapshot: TodaySnapshot {
+        let today = calendar.startOfDay(for: .now)
+        let meals = meals(on: today)
+        let total = meals.reduce(Nutrition.zero) { $0 + $1.nutrition }
+        return TodaySnapshot(day: today, calories: total.calories.rounded(), carbs: total.carbs.rounded(),
+                             protein: total.protein.rounded(), fat: total.fat.rounded(),
+                             calorieGoal: calorieGoal, carbsGoal: carbsGoal, proteinGoal: proteinGoal,
+                             fatGoal: fatGoal, meals: meals.count)
+    }
+
     /// Days in a row with at least one entry, counting back from today (or yesterday, if today is still empty).
     private var streak: Int {
         let days = loggedDays
@@ -205,6 +221,9 @@ struct JournalView: View {
         }
         .sheet(item: $editingMeal) { meal in
             MealEditorView(mode: .edit(meal))
+        }
+        .onChange(of: todaySnapshot, initial: true) { _, snapshot in
+            TodaySnapshot.publish(snapshot)
         }
         #if DEBUG
         .task {

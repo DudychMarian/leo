@@ -28,6 +28,12 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut, value: account.isSignedIn)
+        #if DEBUG
+        // Simulator check of the widget designs; the journal underneath still publishes today's totals.
+        .overlay {
+            if ProcessInfo.processInfo.arguments.contains("-previewWidgets") { WidgetPreviewScreen() }
+        }
+        #endif
         // Send local changes a few seconds after they're saved.
         .onReceive(NotificationCenter.default.publisher(for: ModelContext.didSave)) { _ in
             SyncEngine.shared.requestSync()

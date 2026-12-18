@@ -50,6 +50,7 @@ Type, say or photograph what you ate. Leo works out the calories and macros, kee
 | 🎯 **Goals** | A calorie target with carbs, protein and fat rings. You can base the plan on your health profile. |
 | ⚖️ **Weight and progress** | A weight chart from Apple Health, plus progress photos kept on the phone. |
 | 📅 **Streaks and calendar** | A paw streak counter, and a month calendar that marks the days you logged. |
+| 📱 **Widgets** | Calories left and today's carbs, protein and fat on the Home Screen (small and medium) and the Lock Screen. They update as you log and reset at midnight. |
 | 🔔 **Reminders** | Optional daily reminders for breakfast, lunch and dinner. |
 | ☁️ **Sync and export** | Sign in with Apple to sync between devices. You can export everything to CSV or delete your account. |
 | 🌙 **Dark mode** | Every screen, plus light, dark and tinted app icons. |
@@ -160,6 +161,7 @@ This fills about ten days of meals and keeps them in memory, so your own data is
 | `-skipSignIn` | Goes straight to the journal |
 | `-previewEditEntry` | Opens the newest meal in the editor on launch |
 | `-fakeCamera`, `-fakeDictation` | Simulator stand-ins for the camera and the microphone |
+| `-previewWidgets` | Shows the widget designs at their real sizes with today's numbers |
 | `-slowRefresh` | Slows pull-to-refresh down so you can see the animation |
 
 ### Building from the command line
@@ -217,6 +219,9 @@ Leo/                      iOS app (SwiftUI + SwiftData)
    ├─ Insights/           streaks and charts
    ├─ Settings/           account, reminders, export, about
    └─ Components/         shared styles and layout helpers
+LeoWidget/                Home Screen and Lock Screen widgets (WidgetKit extension)
+Shared/                   code used by both the app and the widgets (today's snapshot, widget views)
+Config/                   widget Info.plist and entitlements
 Backend/                  Vercel functions (Node + TypeScript)
 ├─ api/                   one file per route
 ├─ src/                   auth, db, sync, estimate, foods, cache

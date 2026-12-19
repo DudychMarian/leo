@@ -1,6 +1,7 @@
 import { ApiError, GoogleGenAI, ThinkingLevel, type GenerateContentResponse, type Part } from "@google/genai";
 import { searchFoods, type Food } from "./foods.js";
 import { searchWeb, type WebResult } from "./websearch.js";
+import { callOpenRouter, openRouterEnabled, OpenRouterError } from "./openrouter.js";
 import { EstimateResult, SubmittedEstimate, submitEstimateSchema, TIDY_RULES, type EstimateRequest } from "./schema.js";
 
 /**
@@ -156,6 +157,21 @@ type ModelRequest = Omit<Parameters<GoogleGenAI["models"]["generateContent"]>[0]
  * tries the backup model once. Thinking is set per model.
  */
 async function callModel(request: ModelRequest, effort: "low" | "normal" = "normal"): Promise<GenerateContentResponse> {
+  // NVIDIA's free model on OpenRouter first, when set up; Gemini takes over if it's out of quota, slow or failing.
+  if (openRouterEnabled()) {
+    try {
+      return await callOpenRouter(request, effort);
+    } catch (error) {
+      const status = error instanceof OpenRouterError ? error.status : 0;
+      const why = status ? `${status} ${(error as Error).message.slice(0, 80)}` : "timed out or unreachable";
+      if (!process.env.GEMINI_API_KEY && !process.env.GOOGLE_API_KEY) {
+        console.error(`OpenRouter ${why}, and no Gemini key to fall back to`);
+        if (status === 429) throw new EstimateError("Busy right now, try again in a moment.", 429);
+        throw new EstimateError("Leo's estimator is busy right now. Try again in a minute.", 502);
+      }
+      console.warn(`OpenRouter ${why}, using ${MODEL}`);
+    }
+  }
   const withThinking = (model: string) => ({
     ...request,
     model,

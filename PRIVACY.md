@@ -13,7 +13,10 @@ Leo's server so they appear on your other devices. Leo receives only the identif
 email address if you choose to share it.
 
 **Calorie estimates (optional).** If you allow AI estimates, the text and photo of the meal being estimated
-are sent to Leo's server, which passes them to Google's Gemini API to work out foods, calories and macros.
+are sent to Leo's server, which passes them to an AI model to work out foods, calories and macros: NVIDIA's
+free Nemotron models through OpenRouter when that is set up, otherwise Google's Gemini API. NVIDIA logs
+requests to its free models to improve its products (not linked to your identity), so avoid putting
+anything private in a meal note.
 Text-only answers are cached on the server, without your identity, so the same line can be answered again
 quickly. You can turn estimates off in Settings at any time.
 

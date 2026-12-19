@@ -65,7 +65,7 @@ flowchart LR
     end
     C -- HTTPS + session token --> D[Vercel functions<br/>Backend/api]
     D --> E[(Postgres<br/>Neon)]
-    D --> F[Gemini API<br/>AI estimates]
+    D --> F[OpenRouter: NVIDIA Nemotron<br/>then Gemini as backup<br/>AI estimates]
     D --> G[Open Food Facts<br/>USDA · FatSecret]
 ```
 
@@ -193,6 +193,7 @@ cd Backend && npm run typecheck
    | `DATABASE_URL` | The Neon pooled connection string |
    | `LEO_JWT_SECRET` | `openssl rand -hex 32` |
    | `GEMINI_API_KEY` | From [Google AI Studio](https://aistudio.google.com) |
+   | `OPENROUTER_API_KEY` | Optional. From [OpenRouter](https://openrouter.ai/settings/keys). Estimates then use NVIDIA's free Nemotron models first (Lightning for text, Super VL for photos) and fall back to Gemini. Free limit: 50 requests a day, or 1,000 once the account has bought 10 credits |
    | `APPLE_BUNDLE_ID` | Your app's bundle identifier |
    | `USDA_API_KEY` | Optional. A free key from [fdc.nal.usda.gov](https://fdc.nal.usda.gov/api-key-signup) |
 

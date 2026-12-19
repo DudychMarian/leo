@@ -18,8 +18,8 @@ struct AIConsentSheet: View {
                         .font(.title.bold())
                     VStack(alignment: .leading, spacing: 14) {
                         Point(symbol: "arrow.up.doc", text: "When you finish a line, its text (and photo, if any) is sent to Leo's server.")
-                        Point(symbol: "cpu", text: "The server passes them to Anthropic's Claude AI, which works out the foods, calories and macros.")
-                        Point(symbol: "trash", text: "Leo's server doesn't store them. Anthropic may keep them briefly under its API data policy, and doesn't use them to train models.")
+                        Point(symbol: "cpu", text: "The server passes them to an AI model (NVIDIA Nemotron through OpenRouter, or Google Gemini), which works out the foods, calories and macros.")
+                        Point(symbol: "trash", text: "Leo's server keeps text-only answers, without your name, so the same line is quicker next time. NVIDIA's free model may log what it's sent to improve its products, so don't include anything private.")
                         Point(symbol: "iphone", text: "Everything else in your journal stays on this phone.")
                     }
                     Text("You can turn this off any time in Settings. Estimates are approximate and not medical advice.")

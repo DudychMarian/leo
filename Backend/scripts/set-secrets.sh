@@ -17,6 +17,7 @@ ask() {
 
 ask DATABASE_URL   "Neon connection string (postgresql://...)"
 ask GEMINI_API_KEY "Google AI Studio API key"
+ask OPENROUTER_API_KEY "OpenRouter API key (NVIDIA free model, optional)"
 ask USDA_API_KEY   "USDA FoodData Central API key"
 ask TAVILY_API_KEY "Tavily API key (web search, optional)"
 

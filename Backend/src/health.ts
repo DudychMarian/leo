@@ -3,6 +3,7 @@ import { readCache, writeCache } from "./cache.js";
 import { availableModels, checkAI, MODEL, tryModel } from "./estimate.js";
 import { checkFoodSources } from "./foods.js";
 import { json } from "./http.js";
+import { checkOpenRouter, openRouterEnabled, OPENROUTER_TEXT_MODEL, OPENROUTER_VISION_MODEL } from "./openrouter.js";
 import { searchWeb } from "./websearch.js";
 
 /** GET /api/health: public. Says what works and what is set up, never any values. */
@@ -20,6 +21,7 @@ export async function health(request?: Request): Promise<Response> {
     database,
     ai: set("GEMINI_API_KEY", "GOOGLE_API_KEY") ? "set up" : "missing",
     model: MODEL,
+    openrouter: openRouterEnabled() ? `${OPENROUTER_TEXT_MODEL}, photos ${OPENROUTER_VISION_MODEL}` : "off",
     sign_in: set("LEO_JWT_SECRET") && set("APPLE_BUNDLE_ID") ? "set up" : "missing",
     invite_sign_in: set("LEO_INVITE_CODE") ? "on" : "off",
     web_search: set("TAVILY_API_KEY") ? "tavily" : "off",
@@ -28,14 +30,15 @@ export async function health(request?: Request): Promise<Response> {
   };
   // ?deep=1 also calls the AI and food databases. Kept for 10 minutes so it can't drain the free quota.
   if (request && new URL(request.url).searchParams.has("deep") && database === "ok") {
-    let live = await readCache<Record<string, string>>("health:deep:v6");
+    let live = await readCache<Record<string, string>>("health:deep:v8");
     if (!live) {
       live = {
         ai_reply: await checkAI(),
+        openrouter_reply: await checkOpenRouter(),
         ...(await checkFoodSources()),
         web_search_reply: process.env.TAVILY_API_KEY ? ((await searchWeb("banana", "United Kingdom")).length ? "ok" : "no results") : "off",
         checked_at: new Date().toISOString() };
-      await writeCache("health:deep:v6", live, 600);
+      await writeCache("health:deep:v8", live, 600);
     }
     Object.assign(body, live);
   }

@@ -86,6 +86,33 @@ export const TidyRequest = z.object({
   foods: z.array(z.array(z.string().max(200)).max(30)).max(30).optional(),
 });
 
+const AdjustFood = z.object({
+  name: z.string().max(200),
+  quantity: z.string().max(100),
+  calories: z.number().nonnegative().max(20000),
+  protein_g: z.number().nonnegative().max(2000),
+  carbs_g: z.number().nonnegative().max(2000),
+  fat_g: z.number().nonnegative().max(2000),
+});
+
+/**
+ * POST /api/adjust: one food and a change described in words ("no syrup", "made with skimmed
+ * milk", "double portion"). The answer is the same food with the change applied.
+ */
+export const AdjustRequest = z.object({
+  food: AdjustFood,
+  change: z.string().trim().min(1).max(300),
+  location: z.string().max(100).optional(),
+});
+export type AdjustRequest = z.infer<typeof AdjustRequest>;
+
+export const AdjustResult = z.object({
+  food: AdjustFood,
+  /** One short sentence on what changed, shown under the field. */
+  note: z.string().max(300).default(""),
+});
+export type AdjustResult = z.infer<typeof AdjustResult>;
+
 /** Shape of the answer, shown to the model in the prompt. */
 export const submitEstimateSchema = {
   type: "object",

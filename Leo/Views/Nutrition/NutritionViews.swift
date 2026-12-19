@@ -128,11 +128,18 @@ struct FoodItemEditor: View {
     @State private var base: Nutrition
     @State private var amount: Double = 1
     @FocusState private var focus: Field?
+    @AppStorage(AIKeys.consent) private var aiConsent = false
+    /// "No syrup", "made with oat milk"…: the AI applies it to this food.
+    @State private var changeText = ""
+    @State private var isAdjusting = false
+    @State private var adjustNote: String?
+    @State private var adjustError: String?
+    @State private var beforeAdjust: (item: FoodItem, base: Nutrition, amount: Double)?
     let isNew: Bool
     let onSave: (FoodItem) -> Void
     let onDelete: (() -> Void)?
 
-    private enum Field: Hashable { case name, portion, calories, carbs, protein, fat }
+    private enum Field: Hashable { case name, portion, change, calories, carbs, protein, fat }
 
     init(item: FoodItem?, onSave: @escaping (FoodItem) -> Void, onDelete: (() -> Void)? = nil) {
         let start = item ?? FoodItem(name: "", quantity: "1 serving", nutrition: .zero, source: .manual)
@@ -161,6 +168,7 @@ struct FoodItemEditor: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 18) {
                     nameCard
+                    if aiConsent && canSave { changeCard }
                     caloriesCard
                     macroTiles
                     if showsMacroHint { macroHint }
@@ -183,6 +191,8 @@ struct FoodItemEditor: View {
                 .padding(.top, 8)
                 .padding(.bottom, 32)
                 .animation(.snappy, value: showsMacroHint)
+                .animation(.snappy, value: adjustNote)
+                .animation(.snappy, value: adjustError)
             }
             .scrollDismissesKeyboard(.interactively)
             .background(PageBackground())
@@ -230,6 +240,64 @@ struct FoodItemEditor: View {
             .frame(minHeight: 50)
         }
         .background(Color.leoCard, in: .rect(cornerRadius: 18, style: .continuous))
+    }
+
+    /// Describe a change in words and the AI updates the name, portion and numbers.
+    private var changeCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles")
+                    .foregroundStyle(.tint)
+                TextField("Describe a change, e.g. no syrup", text: $changeText)
+                    .focused($focus, equals: .change)
+                    .submitLabel(.go)
+                    .onSubmit { Task { await applyChange() } }
+                    .disabled(isAdjusting)
+                if isAdjusting {
+                    ProgressView()
+                        .frame(width: 30, height: 30)
+                } else {
+                    Button {
+                        Task { await applyChange() }
+                    } label: {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.title2)
+                            .frame(width: 30, height: 30)
+                    }
+                    .buttonStyle(.haptic(.plain))
+                    .foregroundStyle(trimmedChange.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.tint))
+                    .disabled(trimmedChange.isEmpty)
+                    .accessibilityLabel("Apply change")
+                }
+            }
+            if let adjustNote {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(adjustNote)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    if beforeAdjust != nil {
+                        Button("Undo", action: undoChange)
+                            .font(.footnote.weight(.semibold))
+                            .buttonStyle(.haptic(.plain))
+                            .foregroundStyle(.tint)
+                    }
+                }
+                .transition(.opacity)
+            }
+            if let adjustError {
+                Text(adjustError)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+                    .transition(.opacity)
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(Color.leoCard, in: .rect(cornerRadius: 18, style: .continuous))
+        .contentShape(.rect)
+        .onTapGesture { focus = .change }
     }
 
     /// Half, one, one and a half… scales every number from the portion as entered.
@@ -370,6 +438,79 @@ struct FoodItemEditor: View {
         withAnimation(.snappy) {
             amount = clamped
             item.nutrition = base * clamped
+        }
+    }
+
+    private var trimmedChange: String { changeText.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// The portion as it would be saved, so the AI sees "1.5 × 1 cup" when the stepper is at ×1.5.
+    private var effectiveQuantity: String {
+        let quantity = item.quantity.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard amount != 1 else { return quantity }
+        let times = amount.formatted(.number.precision(.fractionLength(0...1)))
+        return quantity.isEmpty ? "\(times) servings" : "\(times) \u{00D7} \(quantity)"
+    }
+
+    private struct AdjustFood: Codable {
+        let name: String
+        let quantity: String
+        let calories: Double
+        let protein_g: Double
+        let carbs_g: Double
+        let fat_g: Double
+    }
+    private struct AdjustRequest: Encodable { let food: AdjustFood; let change: String }
+    private struct AdjustResponse: Decodable { let food: AdjustFood; let note: String? }
+
+    private func applyChange() async {
+        let change = trimmedChange
+        guard !change.isEmpty, !isAdjusting, canSave else { return }
+        focus = nil
+        isAdjusting = true
+        adjustError = nil
+        defer { isAdjusting = false }
+        let n = item.nutrition
+        let request = AdjustRequest(
+            food: AdjustFood(name: item.name.trimmingCharacters(in: .whitespacesAndNewlines), quantity: effectiveQuantity,
+                             calories: n.calories, protein_g: n.protein, carbs_g: n.carbs, fat_g: n.fat),
+            change: change
+        )
+        let answer: AdjustResponse
+        do {
+            let data = try await LeoAPI.send("adjust", method: "POST", json: request, timeout: 45)
+            answer = try JSONDecoder().decode(AdjustResponse.self, from: data)
+        } catch let failure as LeoAPI.Failure {
+            adjustError = failure.message
+            return
+        } catch {
+            adjustError = String(localized: "Couldn't apply that change. Try again.")
+            return
+        }
+        beforeAdjust = (item, base, amount)
+        let f = answer.food
+        withAnimation(.snappy) {
+            item.name = f.name
+            item.quantity = f.quantity
+            item.nutrition = Nutrition(calories: f.calories, protein: f.protein_g, carbs: f.carbs_g, fat: f.fat_g)
+            // The answer is for the whole portion, so the stepper starts again from ×1.
+            base = item.nutrition
+            amount = 1
+            item.source = .manual
+            let note = answer.note?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            adjustNote = note.isEmpty ? String(localized: "Updated: \(change)") : note
+            changeText = ""
+        }
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+    }
+
+    private func undoChange() {
+        guard let before = beforeAdjust else { return }
+        withAnimation(.snappy) {
+            item = before.item
+            base = before.base
+            amount = before.amount
+            adjustNote = nil
+            beforeAdjust = nil
         }
     }
 

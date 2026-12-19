@@ -47,20 +47,27 @@ function toContent(parts: Part[]): ContentPart[] {
  * Sends a Gemini-shaped request to OpenRouter and returns a Gemini-shaped response, so the rest of
  * the estimator (response.text, response.modelVersion) works unchanged.
  */
-export async function callOpenRouter(request: Request, effort: "low" | "normal"): Promise<GenerateContentResponse> {
-  const contents = (Array.isArray(request.contents) ? request.contents : []) as Content[];
+export async function callOpenRouter(request: Request, _effort: "low" | "normal"): Promise<GenerateContentResponse> {
+  const contents: Content[] =
+    typeof request.contents === "string" ? [{ role: "user", parts: [{ text: request.contents }] }]
+    : Array.isArray(request.contents) ? (request.contents as Content[])
+    : [];
   const parts = contents.flatMap((c) => c.parts ?? []);
   const hasImage = parts.some((p) => p.inlineData?.data);
   const model = hasImage ? OPENROUTER_VISION_MODEL : OPENROUTER_TEXT_MODEL;
-  const system = typeof request.config?.systemInstruction === "string" ? request.config.systemInstruction : undefined;
+  // Nemotron thinks at length by default and can spend the whole allowance before answering:
+  // "/no_think" is NVIDIA's switch for that, and reasoning.enabled=false is OpenRouter's.
+  const given = typeof request.config?.systemInstruction === "string" ? request.config.systemInstruction : "";
+  const system = `/no_think\n${given}`.trim();
 
   const body: Record<string, unknown> = {
     model,
-    messages: [...(system ? [{ role: "system", content: system }] : []), { role: "user", content: toContent(parts) }],
+    messages: [{ role: "system", content: system }, { role: "user", content: toContent(parts) }],
     temperature: request.config?.temperature ?? 0.2,
-    max_tokens: Math.min(request.config?.maxOutputTokens ?? 8192, 8192),
-    // Little or no thinking: these answers need to be quick, and the prompt already lays out the steps.
-    reasoning: { effort: effort === "low" ? "minimal" : "low", exclude: true },
+    // At least 4096, so a little thinking can't leave no room for the answer.
+    max_tokens: Math.min(Math.max(request.config?.maxOutputTokens ?? 8192, 4096), 8192),
+    // No thinking: these answers need to be quick, and the prompt already lays out the steps.
+    reasoning: { enabled: false, exclude: true },
   };
 
   const send = async (payload: Record<string, unknown>) => {
@@ -77,26 +84,52 @@ export async function callOpenRouter(request: Request, effort: "low" | "normal")
     const data = (await response.json().catch(() => ({}))) as {
       model?: string;
       error?: { message?: string; code?: number };
-      choices?: { finish_reason?: string; message?: { content?: string | null; reasoning?: string | null } }[];
+      choices?: {
+        finish_reason?: string;
+        native_finish_reason?: string;
+        error?: { message?: string; code?: number };
+        message?: { content?: string | { text?: string }[] | null; reasoning?: string | null };
+      }[];
     };
     const status = data.error?.code ?? (response.ok ? 200 : response.status);
     if (!response.ok || data.error) throw new OpenRouterError(data.error?.message ?? `HTTP ${response.status}`, status);
     return data;
   };
 
+  // The plainest form of the same request: instructions inside the user message, no reasoning
+  // setting. Used when an endpoint rejects the full request or answers it with nothing.
+  const { reasoning: _, ...withoutReasoning } = body;
+  const plain = {
+    ...withoutReasoning,
+    messages: [{ role: "user", content: [{ type: "text", text: system }, ...toContent(parts)] }],
+  };
+
+  const answerOf = (data: Awaited<ReturnType<typeof send>>) => {
+    const content = data.choices?.[0]?.message?.content;
+    const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((c) => c.text ?? "").join("") : "";
+    return text.trim();
+  };
+  /** What an empty answer looked like, without any of its text, to find out why. */
+  const shapeOf = (data: Awaited<ReturnType<typeof send>>) => {
+    const c = data.choices?.[0];
+    if (!c) return `no choices; keys ${Object.keys(data).join(",") || "none"}`;
+    return `finish ${c.finish_reason ?? "?"}/${c.native_finish_reason ?? "?"}, message keys ${Object.keys(c.message ?? {}).join(",") || "none"}, reasoning ${c.message?.reasoning?.length ?? 0} chars${c.error ? `, error ${c.error.code} ${c.error.message?.slice(0, 80)}` : ""}`;
+  };
+
   let data;
   try {
     data = await send(body);
   } catch (error) {
-    // Some free endpoints reject reasoning settings: try once without them.
     if (!(error instanceof OpenRouterError) || error.status !== 400) throw error;
-    const { reasoning: _, ...plain } = body;
     data = await send(plain);
   }
-  const choice = data.choices?.[0];
-  const text = choice?.message?.content?.trim();
-  // An empty answer usually means the model spent its whole token allowance thinking.
-  if (!text) throw new OpenRouterError(`Empty answer (finish: ${choice?.finish_reason ?? "?"}, model: ${data.model ?? model})`, 502);
+  let text = answerOf(data);
+  if (!text) {
+    console.warn(`OpenRouter empty answer from ${data.model ?? model} (${shapeOf(data)}); trying the plain request`);
+    data = await send(plain);
+    text = answerOf(data);
+    if (!text) throw new OpenRouterError(`Empty answer twice (${shapeOf(data)}, model: ${data.model ?? model})`, 502);
+  }
 
   const result = new GenerateContentResponse();
   result.candidates = [{ content: { role: "model", parts: [{ text }] } }];
@@ -109,8 +142,22 @@ export async function checkOpenRouter(): Promise<string> {
   if (!openRouterEnabled()) return "off";
   const started = Date.now();
   try {
-    const r = await callOpenRouter({ contents: [{ role: "user", parts: [{ text: "Reply with the word ok." }] }], config: { maxOutputTokens: 1024 } }, "low");
-    return `ok (${r.modelVersion}, ${Date.now() - started} ms)`;
+    // Shaped like a real tidy request (instructions, JSON answer), so a pass here means real use works.
+    const r = await callOpenRouter({
+      contents: [{ role: "user", parts: [{ text: "1. 2 boiled egs and toast\n2. flat white" }] }],
+      config: {
+        systemInstruction: "You tidy food journal lines. Fix spelling and drop filler. Answer with only a JSON array of strings, one per line, in the same order.",
+        temperature: 0,
+        maxOutputTokens: 1024,
+      },
+    }, "low");
+    const answer = (r.text ?? "").trim();
+    let lines = 0;
+    try {
+      const parsed = JSON.parse(answer.slice(answer.indexOf("["), answer.lastIndexOf("]") + 1));
+      lines = Array.isArray(parsed) ? parsed.length : 0;
+    } catch {}
+    return `${lines === 2 ? "ok" : `unexpected answer (${answer.length} chars)`} (${r.modelVersion}, ${Date.now() - started} ms)`;
   } catch (error) {
     return `failed: ${error instanceof Error ? error.message.slice(0, 120) : "unknown"}`;
   }

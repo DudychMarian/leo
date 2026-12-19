@@ -2,7 +2,7 @@ import { ApiError, GoogleGenAI, ThinkingLevel, type GenerateContentResponse, typ
 import { searchFoods, type Food } from "./foods.js";
 import { searchWeb, type WebResult } from "./websearch.js";
 import { callOpenRouter, openRouterEnabled, OpenRouterError } from "./openrouter.js";
-import { EstimateResult, SubmittedEstimate, submitEstimateSchema, TIDY_RULES, type EstimateRequest } from "./schema.js";
+import { AdjustResult, EstimateResult, SubmittedEstimate, submitEstimateSchema, TIDY_RULES, type AdjustRequest, type EstimateRequest } from "./schema.js";
 
 /**
  * Gemini 3.6 Flash: free tier and answers in seconds. (Tested Dec 2026: Gemini 2.5 is closed to new
@@ -148,6 +148,81 @@ Answer with only a JSON array of strings, one per line, in the same order.`,
     const line = lines[i];
     return typeof line === "string" && line.trim() ? line.trim().slice(0, 1000) : original;
   });
+}
+
+const ADJUST_PROMPT = `You update one food in a food journal after the user describes a change to it.
+You get the food as JSON (name, quantity, calories, protein_g, carbs_g, fat_g) and the change in the user's words.
+Apply only that change and keep everything else as it was:
+- Removing part of the food ("no syrup", "without the bun", "drained"): take that part's share out of every number.
+- Swapping something ("with oat milk", "grilled not fried", "diet coke"): replace that part's values with the new one's.
+- Changing the amount ("half", "two of them", "250 g"): scale every number and update the quantity.
+- Adding something ("with butter", "extra cheese"): add its typical values.
+Use published nutrition values; for packaged foods, the drained or "without" figures the brand gives.
+Update the name so it describes the food after the change, short and in the user's language (for example "Peaches in syrup" becomes "Peaches, drained").
+Keep the quantity unless the change is about the amount or weight.
+If the change makes no sense for this food, return it unchanged and say why in the note.
+Answer with one JSON object only, no other text:
+{"food": {"name": string, "quantity": string, "calories": number, "protein_g": number, "carbs_g": number, "fat_g": number}, "note": "one short sentence saying what you changed and by how much"}
+Numbers are plain numbers, rounded to whole calories and one decimal for grams.`;
+
+/** Applies a change described in words to one food. No web search: one quick call. */
+export async function adjustFood(req: AdjustRequest): Promise<AdjustResult> {
+  if (process.env.LEO_MOCK === "1") return mockAdjust(req);
+  let response: GenerateContentResponse;
+  try {
+    response = await callModel(
+      {
+        contents: [{
+          role: "user",
+          parts: [{ text: [
+            `Food: ${JSON.stringify(req.food)}`,
+            `Change: ${req.change}`,
+            req.location ? `I'm in ${req.location}; prefer nutrition published there.` : "",
+          ].filter(Boolean).join("\n") }],
+        }],
+        config: { systemInstruction: ADJUST_PROMPT, temperature: 0, maxOutputTokens: 2048, responseMimeType: "application/json" },
+      },
+      "low",
+    );
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 429) throw new EstimateError("Busy right now, try again in a moment.", 429);
+    if (error instanceof EstimateError) throw error;
+    throw new EstimateError("Couldn't apply that change right now.", 502);
+  }
+  const text = response.text ?? "";
+  let parsed;
+  try {
+    parsed = AdjustResult.safeParse(JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)));
+  } catch {
+    parsed = undefined;
+  }
+  if (!parsed?.success) throw new EstimateError("The change came back in an unexpected shape. Try again.", 502);
+  const f = parsed.data.food;
+  const round1 = (n: number) => Math.round(n * 10) / 10;
+  console.log(`adjust: ${response.modelVersion ?? "?"}, ${req.food.calories} -> ${Math.round(f.calories)} kcal`);
+  return {
+    food: { name: f.name.trim() || req.food.name, quantity: f.quantity.trim() || req.food.quantity, calories: Math.round(f.calories), protein_g: round1(f.protein_g), carbs_g: round1(f.carbs_g), fat_g: round1(f.fat_g) },
+    note: parsed.data.note.trim(),
+  };
+}
+
+/** Mock mode: "no X" or "without X" takes 30% off and names the change, so the app's flow can be tested offline. */
+function mockAdjust(req: AdjustRequest): AdjustResult {
+  const scale = /\b(no|without|drained|less|half)\b/i.test(req.change) ? (/half/i.test(req.change) ? 0.5 : 0.7) : 1.2;
+  const f = req.food;
+  const r1 = (n: number) => Math.round(n * scale * 10) / 10;
+  const removed = req.change.replace(/^(no|without)\s+/i, "").trim();
+  return {
+    food: {
+      name: scale < 1 && /^(no|without)\s/i.test(req.change) ? `${f.name}, no ${removed}` : f.name,
+      quantity: f.quantity,
+      calories: Math.round(f.calories * scale),
+      protein_g: r1(f.protein_g),
+      carbs_g: r1(f.carbs_g),
+      fat_g: r1(f.fat_g),
+    },
+    note: `Mock: ${scale < 1 ? "took" : "added"} ${Math.abs(Math.round(f.calories * (1 - scale)))} kcal for "${req.change}".`,
+  };
 }
 
 type ModelRequest = Omit<Parameters<GoogleGenAI["models"]["generateContent"]>[0], "model">;
@@ -487,10 +562,12 @@ async function mockEstimate(req: EstimateRequest, onStage: (stage: Stage) => voi
 /** For the health check: one tiny request, so a bad key or model shows up as an error message. */
 export async function checkAI(): Promise<string> {
   try {
-    const response = await callModel({
+    // Gemini on its own (the backup), so this shows whether the fallback works.
+    const response = await gemini().models.generateContent({
+      model: MODEL,
       contents: "Reply with the single word: ok",
-      config: { maxOutputTokens: 256, temperature: 0 },
-    }, "low");
+      config: { maxOutputTokens: 256, temperature: 0, thinkingConfig: thinkingFor(MODEL, "low") },
+    });
     return response.text?.trim() ? "ok" : `empty reply (${response.candidates?.[0]?.finishReason ?? "no reason"})`;
   } catch (error) {
     return error instanceof ApiError ? `failed (${error.status})` : "failed";

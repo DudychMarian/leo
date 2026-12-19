@@ -1,5 +1,5 @@
 import { deleteAccount, getAccount, signInForDevelopment, signInWithApple, signInWithInvite } from "./auth.js";
-import { handleEstimate, handleTidy } from "./handler.js";
+import { handleAdjust, handleEstimate, handleTidy } from "./handler.js";
 import { HttpError, route } from "./http.js";
 import { getPhoto, putPhoto, sync } from "./sync.js";
 import { barcodeRoute, searchFoodsRoute } from "./foods.js";
@@ -12,6 +12,7 @@ export async function handle(request: Request): Promise<Response> {
 
   if (path === "/api/estimate") return handleEstimate(request);
   if (path === "/api/tidy") return handleTidy(request);
+  if (path === "/api/adjust") return handleAdjust(request);
   return route(async () => {
     if (path === "/api/health" && method === "GET") return health(request);
     if (path === "/api/auth/apple" && method === "POST") return signInWithApple(request);

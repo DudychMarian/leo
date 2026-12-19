@@ -163,6 +163,7 @@ struct MealEditorView: View {
             .sheet(item: $editingItem) { item in
                 FoodItemEditor(item: item) { edited in
                     if let index = items.firstIndex(where: { $0.id == edited.id }) { items[index] = edited }
+                    followRename(from: item.name, to: edited.name)
                 } onDelete: {
                     items.removeAll { $0.id == item.id }
                 }
@@ -552,6 +553,30 @@ struct MealEditorView: View {
         photo = prepared.photo
         thumbnail = prepared.thumbnail
         previewImage = UIImage(data: prepared.photo)
+    }
+
+    /// A food renamed in its editor ("Peaches in syrup" to "Peaches, drained") renames it in the
+    /// entry's title and journal line too, so they don't keep naming what was changed.
+    private func followRename(from old: String, to new: String) {
+        let old = old.trimmingCharacters(in: .whitespacesAndNewlines)
+        let new = new.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !old.isEmpty, !new.isEmpty, old.caseInsensitiveCompare(new) != .orderedSame else { return }
+        func renamed(_ text: String) -> String? {
+            guard text.range(of: old, options: .caseInsensitive) != nil else { return nil }
+            return text.replacingOccurrences(of: old, with: new, options: .caseInsensitive)
+        }
+        if let newTitle = renamed(title) { title = newTitle }
+        if let newNote = renamed(note) {
+            note = newNote
+        } else if items.count == 1, photo == nil, !note.isEmpty {
+            // A one-food line that words it differently ("tinned peaches") follows the food's new name.
+            note = new
+        } else {
+            return
+        }
+        // The tidy wording was made from the old note; the journal tidies the new one again.
+        tidy = ""
+        tidySource = ""
     }
 
     private func save() {

@@ -30,7 +30,7 @@ export async function health(request?: Request): Promise<Response> {
   };
   // ?deep=1 also calls the AI and food databases. Kept for 10 minutes so it can't drain the free quota.
   if (request && new URL(request.url).searchParams.has("deep") && database === "ok") {
-    let live = await readCache<Record<string, string>>("health:deep:v8");
+    let live = await readCache<Record<string, string>>("health:deep:v10");
     if (!live) {
       live = {
         ai_reply: await checkAI(),
@@ -38,7 +38,7 @@ export async function health(request?: Request): Promise<Response> {
         ...(await checkFoodSources()),
         web_search_reply: process.env.TAVILY_API_KEY ? ((await searchWeb("banana", "United Kingdom")).length ? "ok" : "no results") : "off",
         checked_at: new Date().toISOString() };
-      await writeCache("health:deep:v8", live, 600);
+      await writeCache("health:deep:v10", live, 600);
     }
     Object.assign(body, live);
   }

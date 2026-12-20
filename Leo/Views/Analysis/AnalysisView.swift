@@ -211,7 +211,8 @@ struct AnalysisView: View {
     private func goalsCard(_ s: AnalysisSummary) -> some View {
         // A day has one total, so there is nothing to switch between.
         let totals = showsTotals || period == .day
-        let days = Double(s.dayCount)
+        // Days with nothing logged are left out, so a forgotten day doesn't count as a day under goal.
+        let days = Double(max(s.loggedDays, 1))
         let value = totals ? s.total : s.average
         let scale = totals ? days : 1
         return VStack(spacing: 16) {
@@ -230,7 +231,9 @@ struct AnalysisView: View {
             goalLine("Fat", value: value.fat, goal: fatGoal * scale, unit: "g", color: .macroFat)
             if period != .day {
                 Text(totals
-                     ? "Eaten so far against your goal for \(s.dayCount) \(s.dayCount == 1 ? "day" : "days")."
+                     ? (s.loggedDays < s.dayCount
+                        ? "Goal for the \(s.loggedDays) logged \(s.loggedDays == 1 ? "day" : "days"); \(s.dayCount - s.loggedDays) empty \(s.dayCount - s.loggedDays == 1 ? "day isn't" : "days aren't") counted."
+                        : "Eaten against your goal for \(s.loggedDays) \(s.loggedDays == 1 ? "day" : "days").")
                      : "Averages over the \(s.loggedDays) logged \(s.loggedDays == 1 ? "day" : "days").")
                     .font(.footnote)
                     .foregroundStyle(.secondary)

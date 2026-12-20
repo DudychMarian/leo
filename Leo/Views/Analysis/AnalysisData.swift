@@ -200,12 +200,12 @@ enum AnalysisExport {
             ("days_logged", summary.loggedDays),
             ("meals_logged", summary.mealCount),
             ("total_eaten", nutrition(summary.total)),
-            ("goal_for_period", ordered([
-                ("days", summary.dayCount),
-                ("calories", Int((goals.calories * Double(summary.dayCount)).rounded())),
-                ("protein_g", round1(goals.protein * Double(summary.dayCount))),
-                ("carbs_g", round1(goals.carbs * Double(summary.dayCount))),
-                ("fat_g", round1(goals.fat * Double(summary.dayCount))),
+            ("goal_for_logged_days", ordered([
+                ("days", summary.loggedDays),
+                ("calories", Int((goals.calories * Double(summary.loggedDays)).rounded())),
+                ("protein_g", round1(goals.protein * Double(summary.loggedDays))),
+                ("carbs_g", round1(goals.carbs * Double(summary.loggedDays))),
+                ("fat_g", round1(goals.fat * Double(summary.loggedDays))),
             ])),
             ("average_per_logged_day", nutrition(summary.average)),
             ("days_within_10_percent_of_calorie_goal", summary.caloriesOnTarget),

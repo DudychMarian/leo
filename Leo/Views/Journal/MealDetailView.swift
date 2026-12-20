@@ -78,7 +78,8 @@ struct MealDetailView: View {
         .toolbar(.hidden, for: .navigationBar)
         .presentationDragIndicator(.visible)
         .sheet(isPresented: $isEditing) {
-            ManualEditView(meal: meal)
+            // The same Edit entry screen as long-press → Edit in the journal.
+            MealEditorView(mode: .edit(meal))
         }
         .confirmationDialog("Delete this entry?", isPresented: $isConfirmingDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive, action: delete)
@@ -96,7 +97,7 @@ struct MealDetailView: View {
                 .accessibilityAddTraits(.isHeader)
             Spacer()
             Menu {
-                Button("Edit Manually", systemImage: "pencil") { isEditing = true }
+                Button("Edit", systemImage: "pencil") { isEditing = true }
                 Button("Estimate again", systemImage: "sparkles") { estimates.estimate(meal, in: context) }
                 Button("Delete entry", systemImage: "trash", role: .destructive) { isConfirmingDelete = true }
             } label: {

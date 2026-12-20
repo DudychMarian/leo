@@ -15,6 +15,10 @@
     {
       "source": "/api/analyze",
       "destination": "/api/adjust?op=analyze"
+    },
+    {
+      "source": "/api/group-foods",
+      "destination": "/api/adjust?op=group"
     }
   ]
 }

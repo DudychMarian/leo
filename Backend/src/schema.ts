@@ -135,6 +135,21 @@ export const AnalyzeResult = z.object({
 });
 export type AnalyzeResult = z.infer<typeof AnalyzeResult>;
 
+/**
+ * POST /api/group-foods: food names from the journal, and group names already in use. The answer
+ * maps each name to one group, so "oat latte" and "latte with oat milk" count as one food.
+ */
+export const GroupFoodsRequest = z.object({
+  names: z.array(z.string().trim().min(1).max(120)).min(1).max(150),
+  known: z.array(z.string().trim().min(1).max(80)).max(200).default([]),
+});
+export type GroupFoodsRequest = z.infer<typeof GroupFoodsRequest>;
+
+export const GroupFoodsResult = z.object({
+  groups: z.record(z.string(), z.string()),
+});
+export type GroupFoodsResult = z.infer<typeof GroupFoodsResult>;
+
 /** Shape of the answer, shown to the model in the prompt. */
 export const submitEstimateSchema = {
   type: "object",

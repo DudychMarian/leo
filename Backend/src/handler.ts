@@ -1,5 +1,5 @@
-import { AdjustRequest, AnalyzeRequest, EstimateRequest, TidyRequest, type EstimateResult } from "./schema.js";
-import { adjustFood, analyzePeriod, estimate, EstimateError, MODEL, PROMPT_VERSION, tidyTexts } from "./estimate.js";
+import { AdjustRequest, AnalyzeRequest, EstimateRequest, GroupFoodsRequest, TidyRequest, type EstimateResult } from "./schema.js";
+import { adjustFood, analyzePeriod, estimate, groupFoods, EstimateError, MODEL, PROMPT_VERSION, tidyTexts } from "./estimate.js";
 import { requireCaller } from "./auth.js";
 import { countEstimate } from "./sync.js";
 import { HttpError, json } from "./http.js";
@@ -99,6 +99,30 @@ export async function handleAnalyze(request: Request): Promise<Response> {
     if (!parsed.success) return json(400, { error: parsed.error.issues[0]?.message ?? "Invalid request." });
     if (userID) await countEstimate(userID);
     return json(200, await analyzePeriod(parsed.data));
+  } catch (error) {
+    if (error instanceof HttpError || error instanceof EstimateError) return json(error.status, { error: error.message });
+    console.error(error);
+    return json(500, { error: "Something went wrong." });
+  }
+}
+
+/**
+ * POST /api/group-foods: groups food names for Analysis → Most eaten. Not counted as an estimate:
+ * the app asks once per new name and keeps the answer.
+ */
+export async function handleGroupFoods(request: Request): Promise<Response> {
+  if (request.method !== "POST") return json(405, { error: "Use POST." });
+  try {
+    await requireCaller(request);
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return json(400, { error: "Body must be JSON." });
+    }
+    const parsed = GroupFoodsRequest.safeParse(body);
+    if (!parsed.success) return json(400, { error: parsed.error.issues[0]?.message ?? "Invalid request." });
+    return json(200, await groupFoods(parsed.data));
   } catch (error) {
     if (error instanceof HttpError || error instanceof EstimateError) return json(error.status, { error: error.message });
     console.error(error);

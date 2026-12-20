@@ -2,7 +2,7 @@ import { ApiError, GoogleGenAI, ThinkingLevel, type GenerateContentResponse, typ
 import { searchFoods, type Food } from "./foods.js";
 import { searchWeb, type WebResult } from "./websearch.js";
 import { callOpenRouter, openRouterEnabled, OpenRouterError } from "./openrouter.js";
-import { AdjustResult, AnalyzeResult, EstimateResult, SubmittedEstimate, submitEstimateSchema, TIDY_RULES, type AdjustRequest, type AnalyzeRequest, type EstimateRequest } from "./schema.js";
+import { AdjustResult, AnalyzeResult, EstimateResult, GroupFoodsResult, SubmittedEstimate, submitEstimateSchema, TIDY_RULES, type AdjustRequest, type AnalyzeRequest, type EstimateRequest, type GroupFoodsRequest } from "./schema.js";
 
 /**
  * Gemini 3.6 Flash: free tier and answers in seconds. (Tested Dec 2026: Gemini 2.5 is closed to new
@@ -257,6 +257,57 @@ export async function analyzePeriod(req: AnalyzeRequest): Promise<AnalyzeResult>
     headline: parsed.data.headline.trim(),
     tips: parsed.data.tips.filter((t) => t.title.trim()).map((t) => ({ kind: t.kind, title: t.title.trim(), detail: t.detail.trim() })),
   };
+}
+
+const GROUP_PROMPT = `You group food names from a food journal so the same food counts once.
+You get "names" to group and "known" group names already in use.
+Give every name one short group name (1-4 words, capitalised like a title, in the user's language):
+- Same food, different wording or small changes: one group ("Oat latte", "latte with oat milk", "Flat white oat" -> "Oat latte").
+- Use a known group name when the food fits it; only invent a new one when none fits.
+- Keep foods that are really different apart ("Latte" and "Oat latte" are different; "Apple" and "Apple pie" are different).
+- Drop amounts, brands and cooking words that don't change the food ("2 eggs", "Tesco eggs", "eggs" -> "Eggs").
+Answer with one JSON object only: {"groups": {"<name exactly as given>": "<group name>", ...}} with every name as a key.`;
+
+/** Maps journal food names to shared groups. One quick call, NVIDIA first. */
+export async function groupFoods(req: GroupFoodsRequest): Promise<GroupFoodsResult> {
+  if (process.env.LEO_MOCK === "1") {
+    const groups: Record<string, string> = {};
+    for (const name of req.names) {
+      const base = name.toLowerCase().replace(/\(.*?\)|\d+\s*(g|ml|x)?\b/g, "").replace(/\b(with|a|an|the|of|small|large|regular)\b/g, " ").replace(/\s+/g, " ").trim();
+      groups[name] = base ? base[0].toUpperCase() + base.slice(1) : name;
+    }
+    return { groups };
+  }
+  let response: GenerateContentResponse;
+  try {
+    response = await callModel(
+      {
+        contents: [{ role: "user", parts: [{ text: JSON.stringify({ names: req.names, known: req.known }) }] }],
+        config: { systemInstruction: GROUP_PROMPT, temperature: 0, maxOutputTokens: 4096, responseMimeType: "application/json" },
+      },
+      "low",
+    );
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 429) throw new EstimateError("Busy right now, try again in a moment.", 429);
+    if (error instanceof EstimateError) throw error;
+    throw new EstimateError("Couldn't group foods right now.", 502);
+  }
+  const text = response.text ?? "";
+  let parsed;
+  try {
+    parsed = GroupFoodsResult.safeParse(JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)));
+  } catch {
+    parsed = undefined;
+  }
+  if (!parsed?.success) throw new EstimateError("Grouping came back in an unexpected shape.", 502);
+  // Only names that were asked about, with a usable group name.
+  const groups: Record<string, string> = {};
+  for (const name of req.names) {
+    const group = parsed.data.groups[name]?.trim();
+    if (group && group.length <= 80) groups[name] = group;
+  }
+  console.log(`group-foods: ${response.modelVersion ?? "?"}, ${Object.keys(groups).length}/${req.names.length} grouped`);
+  return { groups };
 }
 
 /** Mock mode: "no X" or "without X" takes 30% off and names the change, so the app's flow can be tested offline. */

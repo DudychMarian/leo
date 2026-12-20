@@ -25,9 +25,9 @@ struct AnalysisView: View {
     @AppStorage(ProfileKeys.weightUnit) private var unitRaw = WeightUnit.kg.rawValue
     @AppStorage(AIKeys.consent) private var aiConsent = false
 
+    private var foodGroups = FoodGroups.shared
     @State private var period = AnalysisPeriod.week
     @State private var offset = 0
-    @State private var openedMeal: Meal?
     @State private var didCopy = false
     /// Goals card: totals for the whole period, or the average day.
     @State private var showsTotals = true
@@ -51,7 +51,8 @@ struct AnalysisView: View {
     private var key: String { "\(period.rawValue):\(offset)" }
     private var label: String { period.label(offset: offset, calendar: calendar) }
     private var summary: AnalysisSummary {
-        AnalysisSummary(period: period, offset: offset, meals: meals, weights: weights, calorieGoal: calorieGoal, calendar: calendar)
+        AnalysisSummary(period: period, offset: offset, meals: meals, weights: weights, calorieGoal: calorieGoal,
+                        groups: aiConsent ? foodGroups.map : [:], calendar: calendar)
     }
 
     var body: some View {
@@ -73,9 +74,6 @@ struct AnalysisView: View {
                         if !summary.topFoods.isEmpty {
                             section("Most eaten") { topFoodsCard(summary) }
                         }
-                        if !summary.days.isEmpty {
-                            section("Meals") { mealsList(summary) }
-                        }
                     }
                 }
                 .padding(.horizontal, 20)
@@ -96,8 +94,8 @@ struct AnalysisView: View {
                     .tint(.accentColor)
             }
         }
-        .sheet(item: $openedMeal) { meal in
-            NavigationStack { MealDetailView(meal: meal) }
+        .task(id: key) {
+            if aiConsent { await foodGroups.resolve(summary.foodNames) }
         }
         .onChange(of: period) { offset = 0; adviceError = nil }
         .onChange(of: offset) { adviceError = nil }
@@ -466,11 +464,19 @@ struct AnalysisView: View {
     }
 
     private func topFoodsCard(_ s: AnalysisSummary) -> some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(s.topFoods.prefix(5).enumerated()), id: \.element.id) { index, food in
                 if index > 0 { Divider() }
-                HStack {
-                    Text(food.name).lineLimit(1)
+                HStack(alignment: .firstTextBaseline) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(food.name).lineLimit(1)
+                        if !food.variants.isEmpty {
+                            Text(food.variants.joined(separator: ", "))
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                    }
                     Spacer()
                     Text("\(food.count)×")
                         .foregroundStyle(.secondary)
@@ -483,68 +489,16 @@ struct AnalysisView: View {
                 .font(.subheadline)
                 .padding(.vertical, 10)
             }
+            if aiConsent, s.topFoods.contains(where: { !$0.variants.isEmpty }) {
+                Label("Similar foods grouped by Leo", systemImage: "sparkles")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 8)
+                    .padding(.bottom, 10)
+            }
         }
         .padding(.vertical, -10)
         .card()
-    }
-
-    private func mealsList(_ s: AnalysisSummary) -> some View {
-        LazyVStack(alignment: .leading, spacing: 18) {
-            ForEach(s.days.prefix(period == .year ? 60 : 31)) { day in
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack {
-                        Text(day.date.formatted(.dateTime.weekday(.wide).day().month(.abbreviated)))
-                            .font(.subheadline.weight(.semibold))
-                        Spacer()
-                        Text("\(day.total.calories.rounded0) kcal")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                    .padding(.horizontal, 4)
-                    VStack(spacing: 0) {
-                        ForEach(Array(day.meals.enumerated()), id: \.element.id) { index, meal in
-                            if index > 0 { Divider().padding(.leading, 40) }
-                            Button { openedMeal = meal } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: meal.kind.symbol)
-                                        .font(.callout)
-                                        .foregroundStyle(meal.kind.color)
-                                        .frame(width: 24)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(meal.displayTitle)
-                                            .lineLimit(1)
-                                        Text(meal.date.formatted(date: .omitted, time: .shortened))
-                                            .font(.footnote)
-                                            .foregroundStyle(.secondary)
-                                    }
-                                    Spacer()
-                                    Text("\(meal.nutrition.calories.rounded0) kcal")
-                                        .foregroundStyle(.secondary)
-                                        .monospacedDigit()
-                                    Image(systemName: "chevron.right")
-                                        .font(.footnote.weight(.semibold))
-                                        .foregroundStyle(.tertiary)
-                                }
-                                .font(.subheadline)
-                                .padding(.vertical, 12)
-                                .contentShape(.rect)
-                            }
-                            .buttonStyle(.haptic(.plain))
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.primary.opacity(0.06)))
-                }
-            }
-            if s.days.count > (period == .year ? 60 : 31) {
-                Text("Older days are in the JSON copy.")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 4)
-            }
-        }
     }
 
     private func section<Content: View>(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
@@ -579,7 +533,7 @@ struct AnalysisView: View {
                 .background(GoalStyle.violet, in: .capsule)
                 .shadow(color: Color(red: 0.55, green: 0.25, blue: 0.95).opacity(0.35), radius: 14, y: 6)
         }
-        .buttonStyle(.haptic(.plain))
+        .buttonStyle(SolidPressStyle())
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
         .accessibilityHint("Copies this period's meals, totals, goals and weigh-ins as JSON")
@@ -630,6 +584,17 @@ struct AnalysisView: View {
         } catch {
             adviceError = String(localized: "Couldn't get recommendations. Try again.")
         }
+    }
+}
+
+/// Shrinks a little and darkens while held, instead of fading like the plain style, so a filled
+/// button stays solid over the page behind it.
+private struct SolidPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay(Capsule().fill(.black.opacity(configuration.isPressed ? 0.12 : 0)))
+            .scaleEffect(configuration.isPressed ? 0.97 : 1)
+            .animation(.snappy(duration: 0.2), value: configuration.isPressed)
     }
 }
 

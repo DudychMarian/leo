@@ -183,7 +183,7 @@ struct SettingsView: View {
                     icon: "chart.bar.xaxis",
                     tint: .accentColor,
                     title: Text("Your Analysis"),
-                    subtitle: Text("Meals, goals, weight and Leo's tips")
+                    subtitle: Text("Goals, weight, top foods and Leo's tips")
                 )
             }
         }

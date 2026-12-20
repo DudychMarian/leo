@@ -68,6 +68,8 @@ struct AnalysisSummary {
         let name: String
         let count: Int
         let calories: Double
+        /// The different names logged for this food, when Leo grouped several.
+        let variants: [String]
         var id: String { name }
     }
 
@@ -85,6 +87,8 @@ struct AnalysisSummary {
     /// Calories per day, or per month for a year, for the chart.
     let buckets: [Bucket]
     let topFoods: [FoodCount]
+    /// Every food name in the period, once, for grouping.
+    let foodNames: [String]
     /// Weigh-ins in the period, oldest first, and the last one before it.
     let weights: [WeightEntry]
     let weightBefore: WeightEntry?
@@ -96,7 +100,7 @@ struct AnalysisSummary {
     }
 
     init(period: AnalysisPeriod, offset: Int, meals: [Meal], weights allWeights: [WeightEntry],
-         calorieGoal: Double, calendar: Calendar, now: Date = .now) {
+         calorieGoal: Double, groups: [String: String] = [:], calendar: Calendar, now: Date = .now) {
         self.period = period
         let range = period.interval(offset: offset, calendar: calendar, now: now)
         self.range = range
@@ -128,17 +132,26 @@ struct AnalysisSummary {
             buckets = days.map { Bucket(date: $0.date, calories: $0.total.calories) }.sorted { $0.date < $1.date }
         }
 
-        var counts: [String: (count: Int, calories: Double, name: String)] = [:]
+        var counts: [String: (count: Int, calories: Double, name: String, variants: [String])] = [:]
+        var names: [String: String] = [:]
         for item in inRange.flatMap(\.items) {
-            let key = item.name.lowercased().trimmingCharacters(in: .whitespaces)
-            guard !key.isEmpty else { continue }
-            let old = counts[key] ?? (0, 0, item.name)
-            counts[key] = (old.count + 1, old.calories + item.nutrition.calories, old.name)
+            let raw = FoodGroups.key(item.name)
+            guard !raw.isEmpty else { continue }
+            names[raw] = names[raw] ?? item.name.trimmingCharacters(in: .whitespaces)
+            // Leo's group when it has one, otherwise the name as logged.
+            let group = groups[raw]
+            let key = group.map(FoodGroups.key) ?? raw
+            var entry = counts[key] ?? (0, 0, group ?? item.name, [])
+            entry.count += 1
+            entry.calories += item.nutrition.calories
+            if !entry.variants.contains(where: { FoodGroups.key($0) == raw }) { entry.variants.append(item.name) }
+            counts[key] = entry
         }
+        foodNames = Array(names.values)
         topFoods = counts.values
             .sorted { $0.count == $1.count ? $0.calories > $1.calories : $0.count > $1.count }
             .prefix(8)
-            .map { FoodCount(name: $0.name, count: $0.count, calories: $0.calories) }
+            .map { FoodCount(name: $0.name, count: $0.count, calories: $0.calories, variants: $0.variants.count > 1 ? $0.variants : []) }
 
         weights = allWeights.filter { range.contains($0.date) && $0.date < range.end }.sorted { $0.date < $1.date }
         weightBefore = allWeights.filter { $0.date < range.start }.max { $0.date < $1.date }
@@ -209,7 +222,10 @@ enum AnalysisExport {
             ])),
             ("average_per_logged_day", nutrition(summary.average)),
             ("days_within_10_percent_of_calorie_goal", summary.caloriesOnTarget),
-            ("most_eaten_foods", summary.topFoods.map { ordered([("name", $0.name), ("times", $0.count), ("calories_total", Int($0.calories.rounded()))]) }),
+            ("most_eaten_foods", summary.topFoods.map { food in
+                ordered([("name", food.name), ("times", food.count), ("calories_total", Int(food.calories.rounded()))]
+                        + (food.variants.isEmpty ? [] : [("logged_as", food.variants)]))
+            }),
         ])))
 
         root.append(("days", summary.days.sorted { $0.date < $1.date }.map { entry -> OrderedJSON.Object in
@@ -338,6 +354,46 @@ enum OrderedJSON {
             }
         }
         return out + "\""
+    }
+}
+
+/// Leo's answer to "which of these foods are the same?", kept on this iPhone so each name is
+/// asked about once. Keys are lowercased names; values are group names such as "Oat latte".
+@MainActor @Observable
+final class FoodGroups {
+    static let shared = FoodGroups()
+    private static let storageKey = "analysis.foodGroups"
+
+    private(set) var map: [String: String]
+    private var isAsking = false
+
+    private init() {
+        let data = UserDefaults.standard.data(forKey: Self.storageKey) ?? Data()
+        map = (try? JSONDecoder().decode([String: String].self, from: data)) ?? [:]
+    }
+
+    nonisolated static func key(_ name: String) -> String {
+        name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private struct Request: Encodable { let names: [String]; let known: [String] }
+    private struct Response: Decodable { let groups: [String: String] }
+
+    /// Asks Leo about names it hasn't grouped yet. Fails quietly: Most eaten then shows names as logged.
+    func resolve(_ names: [String]) async {
+        guard !isAsking else { return }
+        let unknown = Array(Set(names.filter { map[Self.key($0)] == nil }.map { $0.trimmingCharacters(in: .whitespaces) })).sorted()
+        guard !unknown.isEmpty else { return }
+        isAsking = true
+        defer { isAsking = false }
+        for start in stride(from: 0, to: unknown.count, by: 150) {
+            let chunk = Array(unknown[start..<min(start + 150, unknown.count)])
+            let known = Array(Set(map.values)).sorted().prefix(200)
+            guard let data = try? await LeoAPI.send("group-foods", method: "POST", json: Request(names: chunk, known: Array(known)), timeout: 45),
+                  let answer = try? JSONDecoder().decode(Response.self, from: data) else { return }
+            for (name, group) in answer.groups { map[Self.key(name)] = group }
+            if let saved = try? JSONEncoder().encode(map) { UserDefaults.standard.set(saved, forKey: Self.storageKey) }
+        }
     }
 }
 

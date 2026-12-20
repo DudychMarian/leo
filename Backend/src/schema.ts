@@ -113,6 +113,28 @@ export const AdjustResult = z.object({
 });
 export type AdjustResult = z.infer<typeof AdjustResult>;
 
+/**
+ * POST /api/analyze: a digest of the user's journal for one period (totals, goals, weight, foods),
+ * built by the app. The answer is a short headline and a few recommendations.
+ */
+export const AnalyzeRequest = z.object({
+  /** "Today", "This week", "December 2026"… */
+  period: z.string().trim().min(1).max(60),
+  /** Compact JSON the app builds; never photos. */
+  digest: z.string().min(2).max(24000),
+});
+export type AnalyzeRequest = z.infer<typeof AnalyzeRequest>;
+
+export const AnalyzeResult = z.object({
+  headline: z.string().max(300),
+  tips: z.array(z.object({
+    kind: z.enum(["good", "improve", "tip"]).catch("tip"),
+    title: z.string().max(120),
+    detail: z.string().max(500),
+  })).max(6),
+});
+export type AnalyzeResult = z.infer<typeof AnalyzeResult>;
+
 /** Shape of the answer, shown to the model in the prompt. */
 export const submitEstimateSchema = {
   type: "object",

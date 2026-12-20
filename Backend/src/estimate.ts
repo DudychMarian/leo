@@ -2,7 +2,7 @@ import { ApiError, GoogleGenAI, ThinkingLevel, type GenerateContentResponse, typ
 import { searchFoods, type Food } from "./foods.js";
 import { searchWeb, type WebResult } from "./websearch.js";
 import { callOpenRouter, openRouterEnabled, OpenRouterError } from "./openrouter.js";
-import { AdjustResult, EstimateResult, SubmittedEstimate, submitEstimateSchema, TIDY_RULES, type AdjustRequest, type EstimateRequest } from "./schema.js";
+import { AdjustResult, AnalyzeResult, EstimateResult, SubmittedEstimate, submitEstimateSchema, TIDY_RULES, type AdjustRequest, type AnalyzeRequest, type EstimateRequest } from "./schema.js";
 
 /**
  * Gemini 3.6 Flash: free tier and answers in seconds. (Tested Dec 2026: Gemini 2.5 is closed to new
@@ -203,6 +203,59 @@ export async function adjustFood(req: AdjustRequest): Promise<AdjustResult> {
   return {
     food: { name: f.name.trim() || req.food.name, quantity: f.quantity.trim() || req.food.quantity, calories: Math.round(f.calories), protein_g: round1(f.protein_g), carbs_g: round1(f.carbs_g), fat_g: round1(f.fat_g) },
     note: parsed.data.note.trim(),
+  };
+}
+
+const ANALYZE_PROMPT = `You are Leo, a friendly nutrition coach inside a food journal app.
+You get one period of the user's journal as JSON: their goals, daily totals, the foods they ate, weigh-ins and profile.
+Look at what actually happened and give practical, specific feedback:
+- Compare average calories, protein, carbs and fat with the goals; say how many days were on target.
+- Name real foods or meals from the data when you suggest a change ("swap the evening crisps", "add eggs to breakfast").
+- Mention weight change only if there are weigh-ins, and relate it to the calories eaten and the weight goal.
+- If only a few days or meals are logged, say the picture is incomplete and keep the advice light.
+- Be encouraging and plain-spoken. No medical claims or diagnoses, no extreme diets, never below 1,200 kcal a day.
+Answer with one JSON object only, no other text:
+{"headline": "one sentence summing up the period", "tips": [{"kind": "good" | "improve" | "tip", "title": "3-6 words", "detail": "one or two short sentences"}]}
+Give 3 to 5 tips: at least one "good" if anything went well, then the most useful "improve" items. Use the user's units (kcal, g, kg).`;
+
+/** Short coaching feedback for one period of the journal. One quick call, NVIDIA first. */
+export async function analyzePeriod(req: AnalyzeRequest): Promise<AnalyzeResult> {
+  if (process.env.LEO_MOCK === "1") {
+    return {
+      headline: `Mock: a steady ${req.period.toLowerCase()} with room to add protein.`,
+      tips: [
+        { kind: "good", title: "Calories close to goal", detail: "Most days landed within 10% of your target." },
+        { kind: "improve", title: "Add protein at breakfast", detail: "Breakfasts were light on protein; try Greek yogurt or eggs." },
+        { kind: "tip", title: "Log the snacks too", detail: "A few days look short; small snacks add up." },
+      ],
+    };
+  }
+  let response: GenerateContentResponse;
+  try {
+    response = await callModel(
+      {
+        contents: [{ role: "user", parts: [{ text: `Period: ${req.period}\nJournal: ${req.digest}` }] }],
+        config: { systemInstruction: ANALYZE_PROMPT, temperature: 0.3, maxOutputTokens: 2048, responseMimeType: "application/json" },
+      },
+      "low",
+    );
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 429) throw new EstimateError("Busy right now, try again in a moment.", 429);
+    if (error instanceof EstimateError) throw error;
+    throw new EstimateError("Couldn't get recommendations right now.", 502);
+  }
+  const text = response.text ?? "";
+  let parsed;
+  try {
+    parsed = AnalyzeResult.safeParse(JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)));
+  } catch {
+    parsed = undefined;
+  }
+  if (!parsed?.success) throw new EstimateError("The recommendations came back in an unexpected shape. Try again.", 502);
+  console.log(`analyze: ${response.modelVersion ?? "?"}, ${parsed.data.tips.length} tips`);
+  return {
+    headline: parsed.data.headline.trim(),
+    tips: parsed.data.tips.filter((t) => t.title.trim()).map((t) => ({ kind: t.kind, title: t.title.trim(), detail: t.detail.trim() })),
   };
 }
 

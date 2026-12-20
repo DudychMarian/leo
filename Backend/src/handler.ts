@@ -1,5 +1,5 @@
-import { AdjustRequest, EstimateRequest, TidyRequest, type EstimateResult } from "./schema.js";
-import { adjustFood, estimate, EstimateError, MODEL, PROMPT_VERSION, tidyTexts } from "./estimate.js";
+import { AdjustRequest, AnalyzeRequest, EstimateRequest, TidyRequest, type EstimateResult } from "./schema.js";
+import { adjustFood, analyzePeriod, estimate, EstimateError, MODEL, PROMPT_VERSION, tidyTexts } from "./estimate.js";
 import { requireCaller } from "./auth.js";
 import { countEstimate } from "./sync.js";
 import { HttpError, json } from "./http.js";
@@ -77,6 +77,28 @@ export async function handleAdjust(request: Request): Promise<Response> {
     if (!parsed.data.location) parsed.data.location = countryName(request.headers.get("x-vercel-ip-country"));
     if (userID) await countEstimate(userID);
     return json(200, await adjustFood(parsed.data));
+  } catch (error) {
+    if (error instanceof HttpError || error instanceof EstimateError) return json(error.status, { error: error.message });
+    console.error(error);
+    return json(500, { error: "Something went wrong." });
+  }
+}
+
+/** POST /api/analyze: recommendations for one period of the journal. Counts as one estimate. */
+export async function handleAnalyze(request: Request): Promise<Response> {
+  if (request.method !== "POST") return json(405, { error: "Use POST." });
+  try {
+    const userID = await requireCaller(request);
+    let body: unknown;
+    try {
+      body = await request.json();
+    } catch {
+      return json(400, { error: "Body must be JSON." });
+    }
+    const parsed = AnalyzeRequest.safeParse(body);
+    if (!parsed.success) return json(400, { error: parsed.error.issues[0]?.message ?? "Invalid request." });
+    if (userID) await countEstimate(userID);
+    return json(200, await analyzePeriod(parsed.data));
   } catch (error) {
     if (error instanceof HttpError || error instanceof EstimateError) return json(error.status, { error: error.message });
     console.error(error);

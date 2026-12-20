@@ -10,5 +10,11 @@
     "api/photos/[id].ts": {
       "maxDuration": 30
     }
-  }
+  },
+  "rewrites": [
+    {
+      "source": "/api/analyze",
+      "destination": "/api/adjust?op=analyze"
+    }
+  ]
 }

@@ -1,0 +1,636 @@
+import SwiftUI
+import SwiftData
+import Charts
+
+/// Settings → Analysis: one day, week, month or year of meals, goals and weight, Leo's
+/// recommendations, and the whole period as JSON to paste into another AI.
+struct AnalysisView: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.calendar) private var calendar
+    @Query(sort: \Meal.date) private var meals: [Meal]
+    @Query(sort: \WeightEntry.date) private var weights: [WeightEntry]
+
+    @AppStorage(GoalKeys.calories) private var calorieGoal = GoalKeys.defaultCalories
+    @AppStorage(GoalKeys.protein) private var proteinGoal = GoalKeys.defaultProtein
+    @AppStorage(GoalKeys.carbs) private var carbsGoal = GoalKeys.defaultCarbs
+    @AppStorage(GoalKeys.fat) private var fatGoal = GoalKeys.defaultFat
+    @AppStorage(ProfileKeys.sex) private var sexRaw = Sex.unspecified.rawValue
+    @AppStorage(ProfileKeys.birthYear) private var birthYear = 0
+    @AppStorage(ProfileKeys.birthday) private var birthday = 0.0
+    @AppStorage(ProfileKeys.heightCm) private var heightCm = 0.0
+    @AppStorage(ProfileKeys.activity) private var activityRaw = ActivityLevel.moderate.rawValue
+    @AppStorage(ProfileKeys.targetWeight) private var targetWeight = 0.0
+    @AppStorage(ProfileKeys.targetDate) private var targetDate = 0.0
+    @AppStorage(ProfileKeys.notes) private var notesJSON = "[]"
+    @AppStorage(ProfileKeys.weightUnit) private var unitRaw = WeightUnit.kg.rawValue
+    @AppStorage(AIKeys.consent) private var aiConsent = false
+
+    @State private var period = AnalysisPeriod.week
+    @State private var offset = 0
+    @State private var openedMeal: Meal?
+    @State private var didCopy = false
+    /// Goals card: totals for the whole period, or the average day.
+    @State private var showsTotals = true
+    /// Leo's answer per period ("week:0"), kept while the page is open.
+    @State private var advice: [String: Advice] = [:]
+    @State private var loadingKey: String?
+    @State private var adviceError: String?
+
+    struct Advice: Decodable {
+        struct Tip: Decodable, Identifiable {
+            let kind: String
+            let title: String
+            let detail: String
+            var id: String { title }
+        }
+        let headline: String
+        let tips: [Tip]
+    }
+
+    private var unit: WeightUnit { WeightUnit(rawValue: unitRaw) ?? .kg }
+    private var key: String { "\(period.rawValue):\(offset)" }
+    private var label: String { period.label(offset: offset, calendar: calendar) }
+    private var summary: AnalysisSummary {
+        AnalysisSummary(period: period, offset: offset, meals: meals, weights: weights, calorieGoal: calorieGoal, calendar: calendar)
+    }
+
+    var body: some View {
+        let summary = summary
+        ZStack(alignment: .bottom) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    periodPicker
+                    if summary.loggedDays == 0 && summary.weights.isEmpty {
+                        emptyCard
+                    } else {
+                        overviewCard(summary)
+                        section("Goals") { goalsCard(summary) }
+                        if summary.buckets.count > 1 {
+                            section(period == .year ? "Calories per month" : "Calories per day") { caloriesChart(summary) }
+                        }
+                        section("Weight") { weightCard(summary) }
+                        section("Leo's recommendations") { adviceCard(summary) }
+                        if !summary.topFoods.isEmpty {
+                            section("Most eaten") { topFoodsCard(summary) }
+                        }
+                        if !summary.days.isEmpty {
+                            section("Meals") { mealsList(summary) }
+                        }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 8)
+                .padding(.bottom, 110)
+            }
+            .background(PageBackground())
+
+            copyButton(summary)
+        }
+        .navigationTitle("Analysis")
+        .navigationBarTitleDisplayMode(.inline)
+        .navigationBarBackButtonHidden()
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("Done") { dismiss() }
+                    .fontWeight(.medium)
+                    .tint(.accentColor)
+            }
+        }
+        .sheet(item: $openedMeal) { meal in
+            NavigationStack { MealDetailView(meal: meal) }
+        }
+        .onChange(of: period) { offset = 0; adviceError = nil }
+        .onChange(of: offset) { adviceError = nil }
+    }
+
+    // MARK: Period
+
+    private var periodPicker: some View {
+        VStack(spacing: 14) {
+            HStack(spacing: 6) {
+                ForEach(AnalysisPeriod.allCases) { option in
+                    Button(option.title) { withAnimation(.snappy) { period = option } }
+                        .font(.subheadline.weight(period == option ? .semibold : .regular))
+                        .foregroundStyle(period == option ? .white : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 34)
+                        .background(period == option ? Color.accentColor : Color.clear, in: .capsule)
+                        .contentShape(.capsule)
+                        .buttonStyle(.haptic(.plain))
+                }
+            }
+            .padding(4)
+            .background(Color(.secondarySystemGroupedBackground), in: .capsule)
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.06)))
+
+            HStack {
+                stepButton("chevron.left", label: "Earlier") { offset -= 1 }
+                Spacer()
+                Text(label)
+                    .font(.title3.weight(.semibold))
+                    .contentTransition(.numericText())
+                Spacer()
+                stepButton("chevron.right", label: "Later") { offset += 1 }
+                    .disabled(offset >= 0)
+                    .opacity(offset >= 0 ? 0.3 : 1)
+            }
+        }
+    }
+
+    private func stepButton(_ symbol: String, label: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button { withAnimation(.snappy) { action() } } label: {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .leoGlass(in: .circle)
+        }
+        .buttonStyle(.haptic(.plain))
+        .accessibilityLabel(Text(label))
+    }
+
+    // MARK: Cards
+
+    private var emptyCard: some View {
+        VStack(spacing: 10) {
+            Image("AbstractSpark")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 72, height: 72)
+            Text("Nothing logged \(period == .day ? "on this day" : "in this period")")
+                .font(.headline)
+            Text("Meals and weigh-ins you log will show up here.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 28)
+        .card()
+    }
+
+    private func overviewCard(_ s: AnalysisSummary) -> some View {
+        VStack(spacing: 18) {
+            VStack(spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    FlameIcon().font(.title)
+                    Text(s.average.calories.rounded0)
+                        .font(.system(size: 44, weight: .bold, design: .rounded))
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                }
+                Text(period == .day ? "calories of \(calorieGoal.rounded0)" : "avg calories a day · goal \(calorieGoal.rounded0)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+            MacroRow(nutrition: s.average)
+            if period != .day {
+                Divider()
+                HStack {
+                    stat("\(s.loggedDays)/\(s.dayCount)", "days logged")
+                    stat("\(s.caloriesOnTarget)", "on target")
+                    stat("\(s.mealCount)", "meals")
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .card()
+    }
+
+    private func stat(_ value: String, _ caption: LocalizedStringKey) -> some View {
+        VStack(spacing: 2) {
+            Text(value)
+                .font(.headline)
+                .monospacedDigit()
+            Text(caption)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func goalsCard(_ s: AnalysisSummary) -> some View {
+        // A day has one total, so there is nothing to switch between.
+        let totals = showsTotals || period == .day
+        let days = Double(s.dayCount)
+        let value = totals ? s.total : s.average
+        let scale = totals ? days : 1
+        return VStack(spacing: 16) {
+            if period != .day {
+                HStack(spacing: 6) {
+                    goalsModeButton("Total", selected: showsTotals) { showsTotals = true }
+                    goalsModeButton("Per day", selected: !showsTotals) { showsTotals = false }
+                }
+                .padding(3)
+                .background(Color.primary.opacity(0.05), in: .capsule)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            goalLine("Calories", value: value.calories, goal: calorieGoal * scale, unit: "kcal", color: .orange)
+            goalLine("Carbs", value: value.carbs, goal: carbsGoal * scale, unit: "g", color: .macroCarbs)
+            goalLine("Protein", value: value.protein, goal: proteinGoal * scale, unit: "g", color: .macroProtein)
+            goalLine("Fat", value: value.fat, goal: fatGoal * scale, unit: "g", color: .macroFat)
+            if period != .day {
+                Text(totals
+                     ? "Eaten so far against your goal for \(s.dayCount) \(s.dayCount == 1 ? "day" : "days")."
+                     : "Averages over the \(s.loggedDays) logged \(s.loggedDays == 1 ? "day" : "days").")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+        }
+        .card()
+    }
+
+    private func goalsModeButton(_ title: LocalizedStringKey, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button { withAnimation(.snappy) { action() } } label: {
+            Text(title)
+                .font(.footnote.weight(selected ? .semibold : .regular))
+                .foregroundStyle(selected ? .white : .secondary)
+                .padding(.horizontal, 14)
+                .frame(height: 28)
+                .background(selected ? Color.accentColor : Color.clear, in: .capsule)
+                .contentShape(.capsule)
+        }
+        .buttonStyle(.haptic(.plain))
+    }
+
+    private func goalLine(_ title: LocalizedStringKey, value: Double, goal: Double, unit: String, color: Color) -> some View {
+        let ratio = goal > 0 ? value / goal : 0
+        let onTarget = ratio >= 0.9 && ratio <= 1.1
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text(title).font(.subheadline.weight(.medium))
+                if onTarget {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.footnote)
+                        .foregroundStyle(Color.goalGreen)
+                        .accessibilityLabel("On target")
+                }
+                Spacer()
+                Text("\(value.rounded0) / \(goal.rounded0) \(unit)")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            GeometryReader { proxy in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(color.opacity(0.15))
+                    Capsule().fill(ratio > 1.1 ? Color.pink : color)
+                        .frame(width: proxy.size.width * min(ratio, 1))
+                }
+            }
+            .frame(height: 8)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    private func caloriesChart(_ s: AnalysisSummary) -> some View {
+        Chart {
+            ForEach(s.buckets) { bucket in
+                BarMark(
+                    x: .value("Date", bucket.date, unit: period == .year ? .month : .day),
+                    y: .value("Calories", bucket.calories)
+                )
+                .foregroundStyle(bucket.calories > calorieGoal * 1.1 ? Color.pink.gradient : Color.accentColor.gradient)
+                .cornerRadius(5)
+            }
+            RuleMark(y: .value("Goal", calorieGoal))
+                .foregroundStyle(Color.goalGreen)
+                .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
+                .annotation(position: .top, alignment: .leading, spacing: 2) {
+                    Text("Goal").font(.caption).foregroundStyle(Color.goalGreen)
+                }
+        }
+        .chartXAxis {
+            AxisMarks(values: .automatic(desiredCount: period == .week ? 7 : 5)) { _ in
+                AxisValueLabel(format: period == .year ? .dateTime.month(.abbreviated) : (period == .week ? .dateTime.weekday(.narrow) : .dateTime.day()))
+                    .font(.caption)
+            }
+        }
+        .chartYAxis {
+            AxisMarks(values: .automatic(desiredCount: 3)) { _ in
+                AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+                AxisValueLabel().font(.caption)
+            }
+        }
+        .frame(height: 170)
+        .card()
+    }
+
+    @ViewBuilder
+    private func weightCard(_ s: AnalysisSummary) -> some View {
+        let all = (s.weightBefore.map { [$0] } ?? []) + s.weights
+        VStack(alignment: .leading, spacing: 14) {
+            if let latest = s.weights.last {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(unit.format(latest.kilograms))
+                        .font(.title2.weight(.bold))
+                        .monospacedDigit()
+                    if let change = s.weightChange {
+                        Text(unit.format(change, signed: true))
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(weightTint(change))
+                    }
+                    Spacer()
+                    if targetWeight > 0 {
+                        Text("Goal \(unit.format(targetWeight))")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if all.count > 1 {
+                    Chart(all) { entry in
+                        LineMark(x: .value("Date", entry.date), y: .value("Weight", unit.value(entry.kilograms)))
+                            .foregroundStyle(Color.accentColor)
+                            .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+                        PointMark(x: .value("Date", entry.date), y: .value("Weight", unit.value(entry.kilograms)))
+                            .foregroundStyle(Color.accentColor)
+                            .symbolSize(24)
+                    }
+                    .chartYScale(domain: .automatic(includesZero: false))
+                    .chartXAxis(.hidden)
+                    .chartYAxis {
+                        AxisMarks(values: .automatic(desiredCount: 3)) { _ in
+                            AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
+                            AxisValueLabel().font(.caption)
+                        }
+                    }
+                    .frame(height: 120)
+                }
+                Text("\(s.weights.count) \(s.weights.count == 1 ? "weigh-in" : "weigh-ins") in this period")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(s.weightBefore.map { "No weigh-ins in this period. Last: \(unit.format($0.kilograms)) on \($0.date.formatted(date: .abbreviated, time: .omitted))." }
+                     ?? String(localized: "No weigh-ins yet. Log one in Weight Tracking."))
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+
+    /// Green when the change heads towards the goal (or down, with no goal), orange otherwise.
+    private func weightTint(_ change: Double) -> Color {
+        guard abs(change) >= 0.05 else { return .secondary }
+        let current = weights.last?.kilograms ?? 0
+        let wantsDown = targetWeight > 0 ? targetWeight < current + change : true
+        return (change < 0) == wantsDown ? Color.goalGreen : .orange
+    }
+
+    @ViewBuilder
+    private func adviceCard(_ s: AnalysisSummary) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let answer = advice[key] {
+                Text(answer.headline)
+                    .font(.body.weight(.medium))
+                ForEach(answer.tips) { tip in
+                    HStack(alignment: .top, spacing: 12) {
+                        Image(systemName: icon(for: tip.kind))
+                            .font(.body.weight(.semibold))
+                            .foregroundStyle(tint(for: tip.kind))
+                            .frame(width: 24)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(tip.title).font(.subheadline.weight(.semibold))
+                            Text(tip.detail)
+                                .font(.subheadline)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                }
+                Button { Task { await loadAdvice(s) } } label: {
+                    Label("Ask again", systemImage: "arrow.clockwise")
+                        .font(.footnote.weight(.medium))
+                }
+                .buttonStyle(.haptic(.plain))
+                .foregroundStyle(Color.accentColor)
+                .disabled(loadingKey != nil)
+            } else if !aiConsent {
+                Text("Turn on AI estimates in Settings to get Leo's recommendations.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else if s.loggedDays == 0 {
+                Text("Log some meals in this period and Leo will look at them.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+            } else {
+                Text("Leo looks at what you ate, your goals and your weight, and suggests what to keep and what to change.")
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                Button { Task { await loadAdvice(s) } } label: {
+                    HStack(spacing: 8) {
+                        if loadingKey == key {
+                            ProgressView().tint(Color.accentColor)
+                        } else {
+                            Image(systemName: "sparkles")
+                        }
+                        Text(loadingKey == key ? "Leo is thinking…" : "Get recommendations")
+                    }
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 46)
+                    .background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: 14, style: .continuous))
+                }
+                .buttonStyle(.haptic(.plain))
+                .disabled(loadingKey != nil)
+            }
+            if let adviceError {
+                Text(adviceError)
+                    .font(.footnote)
+                    .foregroundStyle(.red)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .card()
+    }
+
+    private func icon(for kind: String) -> String {
+        switch kind {
+        case "good": "checkmark.circle.fill"
+        case "improve": "arrow.up.right.circle.fill"
+        default: "lightbulb.fill"
+        }
+    }
+
+    private func tint(for kind: String) -> Color {
+        switch kind {
+        case "good": .goalGreen
+        case "improve": .orange
+        default: .accentColor
+        }
+    }
+
+    private func topFoodsCard(_ s: AnalysisSummary) -> some View {
+        VStack(spacing: 0) {
+            ForEach(Array(s.topFoods.prefix(5).enumerated()), id: \.element.id) { index, food in
+                if index > 0 { Divider() }
+                HStack {
+                    Text(food.name).lineLimit(1)
+                    Spacer()
+                    Text("\(food.count)×")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                    Text("\(food.calories.rounded0) kcal")
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .frame(minWidth: 80, alignment: .trailing)
+                }
+                .font(.subheadline)
+                .padding(.vertical, 10)
+            }
+        }
+        .padding(.vertical, -10)
+        .card()
+    }
+
+    private func mealsList(_ s: AnalysisSummary) -> some View {
+        LazyVStack(alignment: .leading, spacing: 18) {
+            ForEach(s.days.prefix(period == .year ? 60 : 31)) { day in
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack {
+                        Text(day.date.formatted(.dateTime.weekday(.wide).day().month(.abbreviated)))
+                            .font(.subheadline.weight(.semibold))
+                        Spacer()
+                        Text("\(day.total.calories.rounded0) kcal")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    .padding(.horizontal, 4)
+                    VStack(spacing: 0) {
+                        ForEach(Array(day.meals.enumerated()), id: \.element.id) { index, meal in
+                            if index > 0 { Divider().padding(.leading, 40) }
+                            Button { openedMeal = meal } label: {
+                                HStack(spacing: 12) {
+                                    Image(systemName: meal.kind.symbol)
+                                        .font(.callout)
+                                        .foregroundStyle(meal.kind.color)
+                                        .frame(width: 24)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(meal.displayTitle)
+                                            .lineLimit(1)
+                                        Text(meal.date.formatted(date: .omitted, time: .shortened))
+                                            .font(.footnote)
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    Spacer()
+                                    Text("\(meal.nutrition.calories.rounded0) kcal")
+                                        .foregroundStyle(.secondary)
+                                        .monospacedDigit()
+                                    Image(systemName: "chevron.right")
+                                        .font(.footnote.weight(.semibold))
+                                        .foregroundStyle(.tertiary)
+                                }
+                                .font(.subheadline)
+                                .padding(.vertical, 12)
+                                .contentShape(.rect)
+                            }
+                            .buttonStyle(.haptic(.plain))
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 20, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Color.primary.opacity(0.06)))
+                }
+            }
+            if s.days.count > (period == .year ? 60 : 31) {
+                Text("Older days are in the JSON copy.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 4)
+            }
+        }
+    }
+
+    private func section<Content: View>(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.body.weight(.medium))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 4)
+                .accessibilityAddTraits(.isHeader)
+            content()
+        }
+    }
+
+    // MARK: Copy
+
+    private func copyButton(_ s: AnalysisSummary) -> some View {
+        Button {
+            UIPasteboard.general.string = exportJSON(s)
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            withAnimation(.snappy) { didCopy = true }
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                withAnimation(.snappy) { didCopy = false }
+            }
+        } label: {
+            Label(didCopy ? "Copied" : "Copy \(period.title) as JSON", systemImage: didCopy ? "checkmark" : "doc.on.doc")
+                .font(.headline)
+                .foregroundStyle(.white)
+                .contentTransition(.symbolEffect(.replace))
+                .frame(maxWidth: .infinity)
+                .frame(height: 56)
+                .background(GoalStyle.violet, in: .capsule)
+                .shadow(color: Color(red: 0.55, green: 0.25, blue: 0.95).opacity(0.35), radius: 14, y: 6)
+        }
+        .buttonStyle(.haptic(.plain))
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+        .accessibilityHint("Copies this period's meals, totals, goals and weigh-ins as JSON")
+    }
+
+    private var exportProfile: AnalysisExport.Profile {
+        AnalysisExport.Profile(
+            sex: Sex(rawValue: sexRaw) ?? .unspecified,
+            age: ProfileKeys.age(birthYear: birthYear, birthday: birthday),
+            heightCm: heightCm,
+            activity: ActivityLevel(rawValue: activityRaw),
+            targetWeightKg: targetWeight,
+            targetDate: targetDate > 0 ? Date(timeIntervalSince1970: targetDate) : nil,
+            notes: (try? JSONDecoder().decode([String].self, from: Data(notesJSON.utf8))) ?? []
+        )
+    }
+
+    private var exportGoals: AnalysisExport.Goals {
+        AnalysisExport.Goals(calories: calorieGoal, protein: proteinGoal, carbs: carbsGoal, fat: fatGoal)
+    }
+
+    private func exportJSON(_ s: AnalysisSummary) -> String {
+        AnalysisExport.json(summary: s, label: label, profile: exportProfile, goals: exportGoals, currentWeight: weights.last?.kilograms)
+    }
+
+    // MARK: Leo
+
+    private struct AnalyzeRequest: Encodable {
+        let period: String
+        let digest: String
+    }
+
+    private func loadAdvice(_ s: AnalysisSummary) async {
+        let key = key
+        loadingKey = key
+        adviceError = nil
+        defer { loadingKey = nil }
+        let request = AnalyzeRequest(
+            period: label,
+            digest: AnalysisExport.digest(summary: s, label: label, profile: exportProfile, goals: exportGoals, currentWeight: weights.last?.kilograms)
+        )
+        do {
+            let data = try await LeoAPI.send("analyze", method: "POST", json: request, timeout: 60)
+            let answer = try JSONDecoder().decode(Advice.self, from: data)
+            withAnimation(.snappy) { advice[key] = answer }
+        } catch let failure as LeoAPI.Failure {
+            adviceError = failure.message
+        } catch {
+            adviceError = String(localized: "Couldn't get recommendations. Try again.")
+        }
+    }
+}
+
+#Preview {
+    NavigationStack { AnalysisView() }
+        .modelContainer(for: [Meal.self, WeightEntry.self], inMemory: true)
+}

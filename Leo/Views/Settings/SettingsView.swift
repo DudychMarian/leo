@@ -50,6 +50,7 @@ struct SettingsView: View {
                 VStack(alignment: .leading, spacing: 24) {
                     header
                     profileCard
+                    analysisSection
                     goalsSection
                     healthSection
                     weightSection
@@ -169,6 +170,21 @@ struct SettingsView: View {
                         .truncationMode(.middle)
                 }
                 .settingsRow()
+            }
+        }
+    }
+
+    private var analysisSection: some View {
+        SettingsSection("Analysis") {
+            NavRow {
+                AnalysisView()
+            } label: {
+                RowLabel(
+                    icon: "chart.bar.xaxis",
+                    tint: .accentColor,
+                    title: Text("Your Analysis"),
+                    subtitle: Text("Meals, goals, weight and Leo's tips")
+                )
             }
         }
     }

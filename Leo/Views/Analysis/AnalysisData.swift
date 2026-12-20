@@ -365,7 +365,8 @@ final class FoodGroups {
     private static let storageKey = "analysis.foodGroups"
 
     private(set) var map: [String: String]
-    private var isAsking = false
+    /// True while Leo is grouping new names, for the Most eaten animation.
+    private(set) var isAsking = false
 
     private init() {
         let data = UserDefaults.standard.data(forKey: Self.storageKey) ?? Data()
@@ -379,11 +380,36 @@ final class FoodGroups {
     private struct Request: Encodable { let names: [String]; let known: [String] }
     private struct Response: Decodable { let groups: [String: String] }
 
-    /// Asks Leo about names it hasn't grouped yet. Fails quietly: Most eaten then shows names as logged.
+    /// The name without amounts, sizes, brackets and filler words: "2 x Large Oat Latte (350 ml)" → "oat latte".
+    nonisolated static func plain(_ name: String) -> String {
+        let filler: Set<String> = ["a", "an", "the", "of", "with", "and", "small", "medium", "large", "regular", "x", "g", "kg", "ml", "l", "oz", "cup", "cups", "slice", "slices", "portion", "serving"]
+        let noBrackets = name.lowercased().replacingOccurrences(of: #"\(.*?\)"#, with: " ", options: .regularExpression)
+        return noBrackets
+            .components(separatedBy: CharacterSet.letters.inverted)
+            .filter { !$0.isEmpty && !filler.contains($0) }
+            .joined(separator: " ")
+    }
+
+    /// Groups new names: first from the saved answers (same food with a different amount or size),
+    /// then asks Leo only about the rest, sending the saved group names so new foods join them.
+    /// Fails quietly: Most eaten then shows names as logged.
     func resolve(_ names: [String]) async {
         guard !isAsking else { return }
-        let unknown = Array(Set(names.filter { map[Self.key($0)] == nil }.map { $0.trimmingCharacters(in: .whitespaces) })).sorted()
+        var unknown = Array(Set(names.filter { map[Self.key($0)] == nil }.map { $0.trimmingCharacters(in: .whitespaces) })).sorted()
         guard !unknown.isEmpty else { return }
+
+        var saved: [String: String] = [:]
+        for (name, group) in map { saved[Self.plain(name)] = group }
+        for group in Set(map.values) { saved[Self.plain(group)] = saved[Self.plain(group)] ?? group }
+        unknown = unknown.filter { name in
+            let plain = Self.plain(name)
+            guard !plain.isEmpty, let group = saved[plain] else { return true }
+            map[Self.key(name)] = group
+            return false
+        }
+        save()
+        guard !unknown.isEmpty else { return }
+
         isAsking = true
         defer { isAsking = false }
         for start in stride(from: 0, to: unknown.count, by: 150) {
@@ -392,8 +418,12 @@ final class FoodGroups {
             guard let data = try? await LeoAPI.send("group-foods", method: "POST", json: Request(names: chunk, known: Array(known)), timeout: 45),
                   let answer = try? JSONDecoder().decode(Response.self, from: data) else { return }
             for (name, group) in answer.groups { map[Self.key(name)] = group }
-            if let saved = try? JSONEncoder().encode(map) { UserDefaults.standard.set(saved, forKey: Self.storageKey) }
+            save()
         }
+    }
+
+    private func save() {
+        if let data = try? JSONEncoder().encode(map) { UserDefaults.standard.set(data, forKey: Self.storageKey) }
     }
 }
 

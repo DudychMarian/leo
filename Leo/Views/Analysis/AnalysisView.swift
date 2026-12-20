@@ -31,13 +31,13 @@ struct AnalysisView: View {
     @State private var didCopy = false
     /// Goals card: totals for the whole period, or the average day.
     @State private var showsTotals = true
-    /// Leo's answer per period ("week:0"), kept while the page is open.
-    @State private var advice: [String: Advice] = [:]
+    /// Leo's answers, saved on the phone and reused while the period's data is unchanged.
+    @State private var adviceStore = AdviceStore.shared
     @State private var loadingKey: String?
     @State private var adviceError: String?
 
-    struct Advice: Decodable {
-        struct Tip: Decodable, Identifiable {
+    struct Advice: Codable {
+        struct Tip: Codable, Identifiable {
             let kind: String
             let title: String
             let detail: String
@@ -49,6 +49,17 @@ struct AnalysisView: View {
 
     private var unit: WeightUnit { WeightUnit(rawValue: unitRaw) ?? .kg }
     private var key: String { "\(period.rawValue):\(offset)" }
+    /// Names the actual dates, so "this week" saved on Monday isn't shown for next week.
+    private func adviceKey(_ s: AnalysisSummary) -> String {
+        "\(period.rawValue):\(DateFormatter.analysisDay.string(from: s.range.start))"
+    }
+    /// Changes whenever something Leo would look at changes: meals, totals, weigh-ins or goals.
+    private func adviceFingerprint(_ s: AnalysisSummary) -> String {
+        let t = s.total
+        let w = s.weights.map { "\($0.date.timeIntervalSince1970.rounded()):\(($0.kilograms * 10).rounded())" }.joined(separator: ",")
+        return [s.mealCount, s.loggedDays, Int(t.calories.rounded()), Int(t.protein.rounded()), Int(t.carbs.rounded()), Int(t.fat.rounded()),
+                Int(calorieGoal), Int(proteinGoal), Int(carbsGoal), Int(fatGoal)].map(String.init).joined(separator: "|") + "|" + w
+    }
     private var label: String { period.label(offset: offset, calendar: calendar) }
     private var summary: AnalysisSummary {
         AnalysisSummary(period: period, offset: offset, meals: meals, weights: weights, calorieGoal: calorieGoal,
@@ -96,6 +107,12 @@ struct AnalysisView: View {
         }
         .task(id: key) {
             if aiConsent { await foodGroups.resolve(summary.foodNames) }
+        }
+        .task(id: key + adviceFingerprint(summary)) {
+            // A short pause, so flicking through periods doesn't ask Leo about each one.
+            try? await Task.sleep(for: .milliseconds(700))
+            guard !Task.isCancelled else { return }
+            await autoAdvice(summary)
         }
         .onChange(of: period) { offset = 0; adviceError = nil }
         .onChange(of: offset) { adviceError = nil }
@@ -379,72 +396,112 @@ struct AnalysisView: View {
         return (change < 0) == wantsDown ? Color.goalGreen : .orange
     }
 
+    /// Before: one row to ask Leo. After: Leo's one-line summary and the tips as cards you swipe through.
     @ViewBuilder
     private func adviceCard(_ s: AnalysisSummary) -> some View {
-        VStack(alignment: .leading, spacing: 14) {
-            if let answer = advice[key] {
-                Text(answer.headline)
-                    .font(.body.weight(.medium))
-                ForEach(answer.tips) { tip in
-                    HStack(alignment: .top, spacing: 12) {
-                        Image(systemName: icon(for: tip.kind))
-                            .font(.body.weight(.semibold))
-                            .foregroundStyle(tint(for: tip.kind))
-                            .frame(width: 24)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(tip.title).font(.subheadline.weight(.semibold))
-                            Text(tip.detail)
-                                .font(.subheadline)
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
+        VStack(alignment: .leading, spacing: 12) {
+            if let saved = adviceStore.entry(adviceKey(s)) {
+                let answer = saved.advice
+                HStack(alignment: .firstTextBaseline) {
+                    Text(answer.headline)
+                        .font(.subheadline.weight(.semibold))
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 8)
+                    Button { Task { await loadAdvice(s, force: true) } } label: {
+                        Image(systemName: "arrow.clockwise")
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .symbolEffect(.rotate, isActive: loadingKey == key)
+                            .frame(width: 32, height: 32)
+                            .background(Color.accentColor.opacity(0.12), in: .circle)
                     }
+                    .buttonStyle(.haptic(.plain))
+                    .disabled(loadingKey != nil)
+                    .accessibilityLabel("Ask Leo again")
                 }
-                Button { Task { await loadAdvice(s) } } label: {
-                    Label("Ask again", systemImage: "arrow.clockwise")
-                        .font(.footnote.weight(.medium))
+                .padding(.horizontal, 4)
+                if loadingKey == key || saved.fingerprint != adviceFingerprint(s) {
+                    Label(loadingKey == key ? String(localized: "Updating with your latest meals…") : String(localized: "From before your latest changes"), systemImage: "sparkles")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .symbolEffect(.variableColor.iterative.reversing, isActive: loadingKey == key)
+                        .padding(.horizontal, 4)
+                        .transition(.opacity)
                 }
-                .buttonStyle(.haptic(.plain))
-                .foregroundStyle(Color.accentColor)
-                .disabled(loadingKey != nil)
-            } else if !aiConsent {
-                Text("Turn on AI estimates in Settings to get Leo's recommendations.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-            } else if s.loggedDays == 0 {
-                Text("Log some meals in this period and Leo will look at them.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                TipCarousel(tips: answer.tips, icon: icon(for:), tint: tint(for:), kindTitle: kindTitle(for:))
+                    .id(key + answer.headline)
+                    .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity), removal: .opacity))
             } else {
-                Text("Leo looks at what you ate, your goals and your weight, and suggests what to keep and what to change.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                Button { Task { await loadAdvice(s) } } label: {
-                    HStack(spacing: 8) {
-                        if loadingKey == key {
-                            ProgressView().tint(Color.accentColor)
-                        } else {
-                            Image(systemName: "sparkles")
-                        }
-                        Text(loadingKey == key ? "Leo is thinking…" : "Get recommendations")
-                    }
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 46)
-                    .background(Color.accentColor.opacity(0.12), in: .rect(cornerRadius: 14, style: .continuous))
-                }
-                .buttonStyle(.haptic(.plain))
-                .disabled(loadingKey != nil)
+                askRow(s)
             }
             if let adviceError {
                 Text(adviceError)
                     .font(.footnote)
                     .foregroundStyle(.red)
+                    .padding(.horizontal, 4)
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .card()
+        .animation(.spring(duration: 0.5, bounce: 0.2), value: adviceStore.entry(adviceKey(s))?.advice.headline)
+        .animation(.easeInOut(duration: 0.2), value: loadingKey)
+    }
+
+    private var askTitle: String {
+        switch period {
+        case .day: String(localized: "Ask Leo about this day")
+        case .week: String(localized: "Ask Leo about this week")
+        case .month: String(localized: "Ask Leo about this month")
+        case .year: String(localized: "Ask Leo about this year")
+        }
+    }
+
+    @ViewBuilder
+    private func askRow(_ s: AnalysisSummary) -> some View {
+        let loading = loadingKey == key
+        let note: String? = !aiConsent ? String(localized: "Turn on AI estimates in Settings first")
+            : s.loggedDays == 0 ? String(localized: "Log some meals in this period first") : nil
+        Button { Task { await loadAdvice(s, force: true) } } label: {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .symbolEffect(.variableColor.iterative.reversing, isActive: loading)
+                    .frame(width: 34, height: 34)
+                    .background(Color.accentColor.opacity(0.12), in: .circle)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(loading ? String(localized: "Leo is looking at your meals…") : askTitle)
+                        .font(.body.weight(.medium))
+                        .foregroundStyle(.primary)
+                        .contentTransition(.opacity)
+                    if let note {
+                        Text(note).font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 8)
+                if loading {
+                    ProgressView()
+                } else {
+                    Image(systemName: "chevron.right")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                }
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 14)
+            .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 24, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(Color.primary.opacity(0.06)))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.haptic(.plain))
+        .disabled(note != nil || loadingKey != nil)
+        .opacity(note != nil ? 0.6 : 1)
+    }
+
+    private func kindTitle(for kind: String) -> String {
+        switch kind {
+        case "good": String(localized: "Keep going")
+        case "improve": String(localized: "Improve")
+        default: String(localized: "Try this")
+        }
     }
 
     private func icon(for kind: String) -> String {
@@ -464,41 +521,48 @@ struct AnalysisView: View {
     }
 
     private func topFoodsCard(_ s: AnalysisSummary) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(s.topFoods.prefix(5).enumerated()), id: \.element.id) { index, food in
-                if index > 0 { Divider() }
-                HStack(alignment: .firstTextBaseline) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(food.name).lineLimit(1)
-                        if !food.variants.isEmpty {
-                            Text(food.variants.joined(separator: ", "))
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                    }
-                    Spacer()
-                    Text("\(food.count)×")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                    Text("\(food.calories.rounded0) kcal")
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .frame(minWidth: 80, alignment: .trailing)
+        let foods = Array(s.topFoods.prefix(5))
+        let grouping = aiConsent && foodGroups.isAsking
+        let merged = aiConsent && foods.contains { !$0.variants.isEmpty }
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(foods.enumerated()), id: \.element.id) { index, food in
+                VStack(spacing: 0) {
+                    if index > 0 { Divider() }
+                    TopFoodRow(food: food, rank: index)
                 }
-                .font(.subheadline)
-                .padding(.vertical, 10)
+                .transition(.asymmetric(
+                    insertion: .scale(scale: 0.92, anchor: .top).combined(with: .opacity),
+                    removal: .scale(scale: 0.92).combined(with: .opacity)
+                ))
             }
-            if aiConsent, s.topFoods.contains(where: { !$0.variants.isEmpty }) {
-                Label("Similar foods grouped by Leo", systemImage: "sparkles")
-                    .font(.footnote)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
+            if grouping || merged {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .symbolEffect(.variableColor.iterative.reversing, isActive: grouping)
+                        .foregroundStyle(Color.accentColor)
+                    Text(grouping ? "Leo is grouping similar foods…" : "Similar foods grouped by Leo")
+                        .contentTransition(.opacity)
+                }
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .padding(.top, 8)
+                .padding(.bottom, 10)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
         .padding(.vertical, -10)
         .card()
+        .overlay {
+            if grouping {
+                ShimmerSweep()
+                    .clipShape(.rect(cornerRadius: 24, style: .continuous))
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.spring(duration: 0.55, bounce: 0.22), value: foods.map(\.id))
+        .animation(.spring(duration: 0.55, bounce: 0.22), value: foods.map(\.count))
+        .animation(.easeInOut(duration: 0.3), value: grouping)
     }
 
     private func section<Content: View>(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
@@ -566,8 +630,18 @@ struct AnalysisView: View {
         let digest: String
     }
 
-    private func loadAdvice(_ s: AnalysisSummary) async {
+    /// When a period opens: reuse Leo's saved answer if the data is the same, otherwise ask once.
+    private func autoAdvice(_ s: AnalysisSummary) async {
+        guard aiConsent, s.loggedDays > 0, loadingKey == nil else { return }
+        if adviceStore.entry(adviceKey(s))?.fingerprint == adviceFingerprint(s) { return }
+        await loadAdvice(s, force: false)
+    }
+
+    private func loadAdvice(_ s: AnalysisSummary, force: Bool) async {
         let key = key
+        let storeKey = adviceKey(s)
+        let fingerprint = adviceFingerprint(s)
+        if !force, adviceStore.entry(storeKey)?.fingerprint == fingerprint { return }
         loadingKey = key
         adviceError = nil
         defer { loadingKey = nil }
@@ -578,11 +652,187 @@ struct AnalysisView: View {
         do {
             let data = try await LeoAPI.send("analyze", method: "POST", json: request, timeout: 60)
             let answer = try JSONDecoder().decode(Advice.self, from: data)
-            withAnimation(.snappy) { advice[key] = answer }
+            withAnimation(.snappy) { adviceStore.save(answer, key: storeKey, fingerprint: fingerprint) }
         } catch let failure as LeoAPI.Failure {
             adviceError = failure.message
         } catch {
             adviceError = String(localized: "Couldn't get recommendations. Try again.")
+        }
+    }
+}
+
+/// Leo's answers saved on the phone, one per period (for example "week:2026-12-14"),
+/// with a fingerprint of the data they were based on. A matching fingerprint means no new AI call.
+@MainActor @Observable
+final class AdviceStore {
+    static let shared = AdviceStore()
+
+    struct Entry: Codable {
+        var advice: AnalysisView.Advice
+        var fingerprint: String
+        var date: Date
+    }
+
+    private static let defaultsKey = "analysis.advice"
+    private static let limit = 60
+    private(set) var entries: [String: Entry]
+
+    private init() {
+        entries = UserDefaults.standard.data(forKey: Self.defaultsKey)
+            .flatMap { try? JSONDecoder().decode([String: Entry].self, from: $0) } ?? [:]
+    }
+
+    func entry(_ key: String) -> Entry? { entries[key] }
+
+    func save(_ advice: AnalysisView.Advice, key: String, fingerprint: String) {
+        entries[key] = Entry(advice: advice, fingerprint: fingerprint, date: .now)
+        if entries.count > Self.limit {
+            for old in entries.sorted(by: { $0.value.date < $1.value.date }).prefix(entries.count - Self.limit) {
+                entries[old.key] = nil
+            }
+        }
+        if let data = try? JSONEncoder().encode(entries) {
+            UserDefaults.standard.set(data, forKey: Self.defaultsKey)
+        }
+    }
+}
+
+/// Leo's tips one at a time: swipe sideways for the next, with page dots underneath.
+private struct TipCarousel: View {
+    let tips: [AnalysisView.Advice.Tip]
+    let icon: (String) -> String
+    let tint: (String) -> Color
+    let kindTitle: (String) -> String
+    @State private var current: String?
+
+    var body: some View {
+        VStack(spacing: 12) {
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 12) {
+                    ForEach(tips) { tip in
+                        card(tip)
+                            .containerRelativeFrame(.horizontal) { width, _ in width * (tips.count > 1 ? 0.84 : 1) }
+                            .scrollTransition(axis: .horizontal) { content, phase in
+                                content
+                                    .scaleEffect(phase.isIdentity ? 1 : 0.94)
+                                    .opacity(phase.isIdentity ? 1 : 0.6)
+                            }
+                            .id(tip.id)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.viewAligned)
+            .scrollPosition(id: $current)
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            .sensoryFeedback(.selection, trigger: current)
+
+            if tips.count > 1 {
+                HStack(spacing: 5) {
+                    ForEach(tips) { tip in
+                        let selected = (current ?? tips.first?.id) == tip.id
+                        Capsule()
+                            .fill(selected ? Color.accentColor : Color.primary.opacity(0.18))
+                            .frame(width: selected ? 16 : 6, height: 6)
+                    }
+                }
+                .animation(.snappy, value: current)
+                .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func card(_ tip: AnalysisView.Advice.Tip) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Image(systemName: icon(tip.kind))
+                    .font(.title3.weight(.semibold))
+                    .foregroundStyle(tint(tip.kind))
+                Text(kindTitle(tip.kind))
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(tint(tip.kind))
+                    .textCase(.uppercase)
+            }
+            Text(tip.title)
+                .font(.headline)
+                .fixedSize(horizontal: false, vertical: true)
+            Text(tip.detail)
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, minHeight: 150, alignment: .topLeading)
+        .padding(18)
+        .background(Color(.secondarySystemGroupedBackground), in: .rect(cornerRadius: 24, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 24, style: .continuous).strokeBorder(tint(tip.kind).opacity(0.25)))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// One row of Most eaten. A merged food gets a small "×N names" badge that pops in, and the
+/// count rolls to its new value.
+private struct TopFoodRow: View {
+    let food: AnalysisSummary.FoodCount
+    let rank: Int
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) {
+                    Text(food.name).lineLimit(1)
+                    if !food.variants.isEmpty {
+                        Text("\(food.variants.count) names")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.12), in: .capsule)
+                            .transition(.scale(scale: 0.4).combined(with: .opacity))
+                    }
+                }
+                if !food.variants.isEmpty {
+                    Text(food.variants.joined(separator: ", "))
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            Spacer()
+            Text("\(food.count)×")
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .contentTransition(.numericText(value: Double(food.count)))
+            Text("\(food.calories.rounded0) kcal")
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+                .contentTransition(.numericText(value: food.calories))
+                .frame(minWidth: 80, alignment: .trailing)
+        }
+        .font(.subheadline)
+        .padding(.vertical, 10)
+        .animation(.spring(duration: 0.5, bounce: 0.3), value: food.variants)
+    }
+}
+
+/// A soft band of brand colour that sweeps across a card while Leo works on it.
+private struct ShimmerSweep: View {
+    @State private var phase: CGFloat = -1
+
+    var body: some View {
+        GeometryReader { proxy in
+            LinearGradient(
+                colors: [.clear, Color.accentColor.opacity(0.10), Color.white.opacity(0.25), Color.accentColor.opacity(0.10), .clear],
+                startPoint: .leading, endPoint: .trailing
+            )
+            .frame(width: proxy.size.width * 0.6)
+            .offset(x: phase * proxy.size.width * 1.3)
+            .blendMode(.plusLighter)
+        }
+        .onAppear {
+            withAnimation(.easeInOut(duration: 1.4).repeatForever(autoreverses: false)) { phase = 1 }
         }
     }
 }

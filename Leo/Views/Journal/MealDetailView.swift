@@ -298,7 +298,7 @@ struct MealDetailView: View {
 }
 
 /// A ring with the 0–100 confidence score inside.
-private struct ConfidenceRing: View {
+struct ConfidenceRing: View {
     let score: Int
 
     static func color(for score: Int) -> Color {

@@ -40,11 +40,12 @@ struct JournalView: View {
     @State private var isHoldingDictation = false
     /// After ✓, a final result arriving late still updates the line.
     @State private var applyLateDictation = false
+    /// The line held down right now, and the line whose long-press menu is open.
+    @GestureState private var pressedMealID: PersistentIdentifier?
+    @State private var menuMeal: Meal?
     /// Room around a row and its corner radius when it's long-pressed.
     private static let cardInset = CGSize(width: 16, height: 12)
     private static let cardRadius: CGFloat = 18
-    /// Width of a journal row, so the long-press preview wraps text the same way.
-    @State private var rowWidth: CGFloat = 0
     @State private var isShowingBarcode = false
     @State private var isPickingPhoto = false
     @State private var pickedPhoto: PhotosPickerItem?
@@ -288,6 +289,58 @@ struct JournalView: View {
     }
 
     /// Long-press Tidy Up: rewrites just this line's wording again. Nothing is re-estimated.
+    /// The long-press menu: the same actions the system menu had, with Leo's colours.
+    private func entryMenu(_ meal: Meal) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            menuButton("Edit", symbol: "pencil") { editingMeal = meal }
+            menuButton("Edit Ingredients", symbol: "list.bullet") { buildingMeal = meal }
+            menuButton("Estimate again", symbol: "sparkles") { estimates.estimate(meal, in: context) }
+            let canTidy = LineTidier.canTidy(meal) && aiConsent && !estimates.isRunning(meal)
+            let canShowOriginal = meal.tidyPinned && !tidyEntries && !meal.tidyNote.isEmpty
+            if canTidy || canShowOriginal {
+                Divider().padding(.vertical, 4)
+                if canTidy {
+                    menuButton("Tidy Up", symbol: "text.badge.checkmark") { tidyUp(meal) }
+                }
+                if canShowOriginal {
+                    menuButton("Show Original", symbol: "arrow.uturn.backward") {
+                        meal.tidyPinned = false
+                        try? context.save()
+                    }
+                }
+            }
+            Divider().padding(.vertical, 4)
+            menuButton("Delete", symbol: "trash", isDestructive: true) { delete(meal) }
+        }
+        .padding(.vertical, 8)
+        .frame(width: 260)
+    }
+
+    private func menuButton(_ title: LocalizedStringKey, symbol: String, isDestructive: Bool = false, action: @escaping () -> Void) -> some View {
+        Button {
+            menuMeal = nil
+            // Let the menu finish closing before a sheet opens from the same row.
+            Task {
+                try? await Task.sleep(for: .milliseconds(300))
+                action()
+            }
+        } label: {
+            HStack(spacing: 14) {
+                Image(systemName: symbol)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(isDestructive ? AnyShapeStyle(Color.red) : AnyShapeStyle(Color.accentColor))
+                    .frame(width: 24)
+                Text(title)
+                    .foregroundStyle(isDestructive ? AnyShapeStyle(Color.red) : AnyShapeStyle(.primary))
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 18)
+            .padding(.vertical, 12)
+            .contentShape(.rect)
+        }
+        .buttonStyle(.haptic(.plain))
+    }
+
     private func tidyUp(_ meal: Meal) {
         meal.tidyPinned = true
         meal.tidyNote = ""
@@ -431,47 +484,47 @@ struct JournalView: View {
                 ForEach(dayMeals) { meal in
                     EntryLine(
                         meal: meal,
-                        onOpen: { detailMeal = meal },
+                        // The finger lifting after a long press opened the menu isn't a tap.
+                        onOpen: { if menuMeal == nil { detailMeal = meal } },
                         onRetry: { estimates.estimate(meal, in: context) },
                         editText: editingLine?.id == meal.id ? $lineDraft : nil,
-                        onEdit: { startLineEdit(meal) },
+                        onEdit: { if menuMeal == nil { startLineEdit(meal) } },
                         onCommit: commitLineEdit
                     )
-                    // The press-down highlight uses the same padding and corners as the lifted card,
-                    // so the shape doesn't jump when the menu opens. Negative padding keeps the layout.
+                    // Leo's own long press: a soft brand-tinted card grows in while held, then a small
+                    // menu opens on the row. The system context menu lifted the row on a dark platter
+                    // and the list cut it off at the top. Negative padding keeps the layout.
                     .padding(.horizontal, Self.cardInset.width)
                     .padding(.vertical, Self.cardInset.height)
-                    .contentShape(.contextMenuPreview, .rect(cornerRadius: Self.cardRadius))
-                    .contextMenu {
-                        Section {
-                            Button("Edit", systemImage: "pencil") { editingMeal = meal }
-                            Button("Edit Ingredients", systemImage: "list.bullet") { buildingMeal = meal }
-                            Button("Estimate again", systemImage: "sparkles") { estimates.estimate(meal, in: context) }
-                        }
-                        Section {
-                            if LineTidier.canTidy(meal), aiConsent, !estimates.isRunning(meal) {
-                                Button("Tidy Up", systemImage: "text.badge.checkmark") { tidyUp(meal) }
-                            }
-                            if meal.tidyPinned, !tidyEntries, !meal.tidyNote.isEmpty {
-                                Button("Show Original", systemImage: "arrow.uturn.backward") {
-                                    meal.tidyPinned = false
-                                    try? context.save()
-                                }
-                            }
-                        }
-                        Section {
-                            Button("Delete", systemImage: "trash", role: .destructive) { delete(meal) }
-                        }
-                    } preview: {
-                        // The lifted row sits on its own card, with room around it, instead of on the dimmed page.
-                        EntryLine(meal: meal, onOpen: {}, onRetry: {}, editText: nil, onEdit: {}, onCommit: {})
-                            .padding(.horizontal, Self.cardInset.width)
-                            .padding(.vertical, Self.cardInset.height)
-                            .frame(width: rowWidth > 0 ? rowWidth + Self.cardInset.width * 2 : nil)
-                            .background(Color.leoCard, in: .rect(cornerRadius: Self.cardRadius))
-                            // Previews don't inherit the page's environment, so hand the row what it reads.
-                            .environment(estimates)
-                            .modelContext(context)
+                    .background {
+                        RoundedRectangle(cornerRadius: Self.cardRadius, style: .continuous)
+                            .fill(Color.accentColor.opacity(pressedMealID == meal.id || menuMeal?.id == meal.id ? 0.1 : 0))
+                    }
+                    .scaleEffect(pressedMealID == meal.id ? 0.98 : 1)
+                    .animation(.snappy(duration: 0.25), value: pressedMealID)
+                    .animation(.snappy(duration: 0.25), value: menuMeal?.id)
+                    .contentShape(.rect)
+                    // Alongside the row's own taps, so a quick tap still opens or edits the line.
+                    .simultaneousGesture(
+                        LongPressGesture(minimumDuration: 0.4)
+                            .updating($pressedMealID) { _, state, _ in state = meal.id }
+                            .onEnded { _ in
+                                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                                menuMeal = meal
+                            },
+                        // While a line is edited in place, its text field gets every touch.
+                        including: editingLine?.id == meal.id ? .subviews : .all
+                    )
+                    .popover(
+                        isPresented: Binding(
+                            get: { menuMeal?.id == meal.id },
+                            set: { if !$0, menuMeal?.id == meal.id { menuMeal = nil } }
+                        ),
+                        attachmentAnchor: .rect(.bounds),
+                        arrowEdge: .top
+                    ) {
+                        entryMenu(meal)
+                            .presentationCompactAdaptation(.popover)
                     }
                     .padding(.horizontal, -Self.cardInset.width)
                     .padding(.vertical, -Self.cardInset.height)
@@ -483,11 +536,12 @@ struct JournalView: View {
             .padding(.bottom, 120)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width - 48 } action: { rowWidth = $0 }
         .scrollDismissesKeyboard(.interactively)
         .circleRefreshable { await refresh() }
         .contentShape(.rect)
         .onTapGesture {
+            // Not when the finger lifts after a long press opened a line's menu.
+            guard menuMeal == nil else { return }
             if isEditingLine { commitLineEdit() } else { isTyping = true }
         }
     }

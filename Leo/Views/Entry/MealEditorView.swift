@@ -35,6 +35,8 @@ struct MealEditorView: View {
     /// The estimate's tidied text and the note it was made from; dropped on save if the note changed since.
     @State private var tidy: String
     @State private var tidySource: String
+    /// The description the AI foods were worked out from. When it differs, Done estimates again.
+    @State private var estimatedNote: String
 
     // Photo picking
     @State private var pickerItem: PhotosPickerItem?
@@ -81,6 +83,7 @@ struct MealEditorView: View {
             _previewImage = State(initialValue: nil)
             _tidy = State(initialValue: "")
             _tidySource = State(initialValue: "")
+            _estimatedNote = State(initialValue: "")
         case .edit(let meal):
             _date = State(initialValue: meal.date)
             _kind = State(initialValue: meal.kind)
@@ -95,6 +98,7 @@ struct MealEditorView: View {
             _previewImage = State(initialValue: meal.photo.flatMap(UIImage.init(data:)))
             _tidy = State(initialValue: meal.tidyNote)
             _tidySource = State(initialValue: meal.note)
+            _estimatedNote = State(initialValue: meal.note.trimmingCharacters(in: .whitespacesAndNewlines))
         }
     }
 
@@ -116,18 +120,30 @@ struct MealEditorView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                whenSection
-                describeSection
-                if !items.isEmpty { changeSection }
-                if previewImage != nil || isLoadingPhoto { photoSection }
-                actionsSection
-                foodsSection
-                mealSection
+            ScrollView {
+                VStack(alignment: .leading, spacing: 24) {
+                    header
+                    titleBlock
+                    if isNew && !suggestions.isEmpty { suggestionChips }
+                    if previewImage != nil || isLoadingPhoto { photoCard }
+                    if !items.isEmpty { totalCard }
+                    if !items.isEmpty { changeCard }
+                    actionsRow
+                    itemsSection
+                    if !reasoning.isEmpty { reasoningSection }
+                    nameSection
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 20)
+                .padding(.top, 20)
+                .padding(.bottom, 32)
+                .animation(.snappy, value: items)
+                .animation(.snappy, value: isEstimating)
             }
-            .navigationTitle(isNew ? "New entry" : "Edit entry")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { toolbar }
+            .scrollDismissesKeyboard(.interactively)
+            .background(PageBackground())
+            .toolbar(.hidden, for: .navigationBar)
+            .presentationDragIndicator(.visible)
             .onAppear { if isNew && photo == nil { noteFocused = true } }
             .onChange(of: pickerItem) { _, item in
                 guard let item else { return }
@@ -197,9 +213,69 @@ struct MealEditorView: View {
 
     // MARK: Sections
 
-    /// Type and time first, so moving a meal to another day is one tap.
-    private var whenSection: some View {
-        Section {
+    /// The same header as Nutrition Details: a headline, then round glass buttons.
+    private var header: some View {
+        HStack(spacing: 10) {
+            Text(isNew ? "New entry" : "Edit entry")
+                .font(.headline)
+                .accessibilityAddTraits(.isHeader)
+            Spacer()
+            Menu {
+                Button("Estimate again", systemImage: "sparkles") {
+                    noteFocused = false
+                    Task { await estimateTapped(thenSave: false) }
+                }
+                .disabled(!canEstimate)
+                Button("Save as quick meal", systemImage: "star") {
+                    savedMealName = title.isEmpty ? kind.title : title
+                    isNamingSavedMeal = true
+                }
+                .disabled(items.isEmpty)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .leoGlass(in: .circle)
+            }
+            .tint(.primary)
+            .accessibilityLabel("More")
+            Button {
+                dismiss()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.primary)
+                    .frame(width: 44, height: 44)
+                    .leoGlass(in: .circle)
+            }
+            .buttonStyle(.haptic(.plain))
+            .accessibilityLabel("Cancel")
+            Button {
+                Task { await saveTapped() }
+            } label: {
+                Image(systemName: "checkmark")
+                    .font(.body.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 44, height: 44)
+                    .leoGlass(in: .circle, tint: .accentColor)
+            }
+            .buttonStyle(.haptic(.plain))
+            .disabled(!canSaveNow)
+            .opacity(canSaveNow ? 1 : 0.4)
+            .accessibilityLabel("Done")
+        }
+    }
+
+    private var canSaveNow: Bool { canSave && !isLoadingPhoto && !isEstimating }
+
+    /// What was eaten, as the page's title, with type and time underneath.
+    private var titleBlock: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            TextField("What did you eat?", text: $note, axis: .vertical)
+                .font(.title.bold())
+                .lineLimit(1...6)
+                .focused($noteFocused)
             HStack(spacing: 10) {
                 Menu {
                     Picker("Type", selection: $kind) {
@@ -220,125 +296,120 @@ struct MealEditorView: View {
                 DatePicker("When", selection: $date, in: ...Date.now.addingTimeInterval(60 * 60))
                     .labelsHidden()
             }
-            .listRowInsets(EdgeInsets(top: 8, leading: 12, bottom: 8, trailing: 12))
-        } footer: {
-            if !isNew {
-                Text("Tap the date to move this meal to another day.")
+        }
+        .padding(.top, -6)
+    }
+
+    /// The same calorie card as Nutrition Details.
+    private var totalCard: some View {
+        VStack(spacing: 18) {
+            HStack(spacing: 8) {
+                FlameIcon()
+                    .font(.title)
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text(total.calories.rounded0)
+                        .scaledFont(36, weight: .bold, design: .rounded)
+                        .monospacedDigit()
+                        .contentTransition(.numericText())
+                    Text("total calories")
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            MacroRow(nutrition: total, size: .large)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 6)
+        .card()
+        .accessibilityElement(children: .combine)
+    }
+
+    /// Recent foods, one tap to add (new entries only).
+    private var suggestionChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(suggestions) { suggestion in
+                    Button {
+                        withAnimation { items.append(suggestion) }
+                    } label: {
+                        Label(suggestion.name, systemImage: "plus")
+                            .font(.subheadline)
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 8)
+                            .background(Color(.secondarySystemGroupedBackground), in: .capsule)
+                    }
+                    .buttonStyle(.haptic(.plain))
+                    .accessibilityHint("Adds \(suggestion.name), \(suggestion.nutrition.calories.rounded0) calories")
+                }
             }
         }
+        .scrollClipDisabled()
     }
 
     /// Describe a correction and Leo redoes the foods to match.
-    private var changeSection: some View {
-        Section {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles")
-                    .foregroundStyle(.tint)
-                TextField("Change with AI, e.g. \u{201C}3 eggs, no salad\u{201D}", text: $changeRequest, axis: .vertical)
-                    .lineLimit(1...4)
-                    .focused($changeFocused)
-                    .submitLabel(.send)
-                    .onSubmit { Task { await applyChange() } }
-                    .disabled(isEstimating)
-                if !changeRequest.trimmingCharacters(in: .whitespaces).isEmpty {
-                    Button {
-                        Task { await applyChange() }
-                    } label: {
-                        Image(systemName: "arrow.up.circle.fill")
-                            .font(.title2)
-                            .foregroundStyle(.tint)
-                    }
-                    .buttonStyle(.haptic(.plain))
-                    .disabled(isEstimating)
-                    .accessibilityLabel("Apply change")
+    private var changeCard: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "sparkles")
+                .foregroundStyle(.tint)
+            TextField("Change with AI, e.g. \u{201C}3 eggs, no salad\u{201D}", text: $changeRequest, axis: .vertical)
+                .lineLimit(1...4)
+                .focused($changeFocused)
+                .submitLabel(.send)
+                .onSubmit { Task { await applyChange() } }
+                .disabled(isEstimating)
+            if !changeRequest.trimmingCharacters(in: .whitespaces).isEmpty {
+                Button {
+                    Task { await applyChange() }
+                } label: {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.title2)
+                        .foregroundStyle(.tint)
                 }
-            }
-        } footer: {
-            Text("Say what was different and Leo updates the foods and calories.")
-        }
-    }
-
-    private var describeSection: some View {
-        Section {
-            TextField("What did you eat?", text: $note, axis: .vertical)
-                .font(.title3)
-                .lineLimit(isNew ? 2...6 : 1...6)
-                .focused($noteFocused)
-            if isNew && !suggestions.isEmpty {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 8) {
-                        ForEach(suggestions) { suggestion in
-                            Button {
-                                withAnimation { items.append(suggestion) }
-                            } label: {
-                                Label(suggestion.name, systemImage: "plus")
-                                    .font(.subheadline)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(.fill.tertiary, in: .capsule)
-                            }
-                            .buttonStyle(.haptic(.plain))
-                            .accessibilityHint("Adds \(suggestion.name), \(suggestion.nutrition.calories.rounded0) calories")
-                        }
-                    }
-                }
-                .listRowInsets(EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
-            }
-        } footer: {
-            if isNew {
-                Text("Write it like a note, e.g. \"2 eggs on toast and a flat white\". Tap a recent food to add it.")
+                .buttonStyle(.haptic(.plain))
+                .disabled(isEstimating)
+                .accessibilityLabel("Apply change")
             }
         }
+        .card()
     }
 
     @ViewBuilder
-    private var photoSection: some View {
-        Section {
-            if let previewImage {
-                Image(uiImage: previewImage)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(height: 220)
-                    .frame(maxWidth: .infinity)
-                    .clipped()
-                    .listRowInsets(EdgeInsets())
-                    .overlay(alignment: .topTrailing) {
-                        Button("Remove photo", systemImage: "xmark.circle.fill") {
-                            withAnimation {
-                                photo = nil
-                                thumbnail = nil
-                                self.previewImage = nil
-                                pickerItem = nil
-                            }
+    private var photoCard: some View {
+        if let previewImage {
+            Image(uiImage: previewImage)
+                .resizable()
+                .scaledToFill()
+                .frame(height: 220)
+                .frame(maxWidth: .infinity)
+                .clipShape(.rect(cornerRadius: 24, style: .continuous))
+                .overlay(alignment: .topTrailing) {
+                    Button("Remove photo", systemImage: "xmark.circle.fill") {
+                        withAnimation {
+                            photo = nil
+                            thumbnail = nil
+                            self.previewImage = nil
+                            pickerItem = nil
                         }
-                        .labelStyle(.iconOnly)
-                        .font(.title)
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, .black.opacity(0.45))
-                        .buttonStyle(.haptic(.plain))
-                        .padding(12)
                     }
-                    .accessibilityLabel("Meal photo")
-            } else {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 80)
-            }
+                    .labelStyle(.iconOnly)
+                    .font(.title)
+                    .symbolRenderingMode(.palette)
+                    .foregroundStyle(.white, .black.opacity(0.45))
+                    .buttonStyle(.haptic(.plain))
+                    .padding(12)
+                }
+                .accessibilityLabel("Meal photo")
+        } else {
+            ProgressView()
+                .frame(maxWidth: .infinity, minHeight: 80)
+                .card()
         }
     }
 
     /// One compact row: estimate, add a photo, scan, or use a saved meal.
-    private var actionsSection: some View {
-        Section {
+    private var actionsRow: some View {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                Button {
-                    noteFocused = false
-                    Task { await estimateTapped(thenSave: false) }
-                } label: {
-                    ActionTile(title: items.contains { $0.source == .ai } ? "Re-estimate" : "Estimate", systemImage: "sparkles", isProminent: true)
-                }
-                .buttonStyle(.haptic(.plain))
-                .disabled(!canEstimate)
-                .opacity(canEstimate ? 1 : 0.4)
-
                 Menu {
                     if CameraPicker.isAvailable {
                         Button("Take Photo", systemImage: "camera") { isShowingCamera = true }
@@ -359,73 +430,115 @@ struct MealEditorView: View {
                 }
                 .buttonStyle(.haptic(.plain))
             }
-            .listRowInsets(EdgeInsets(top: 10, leading: 10, bottom: 10, trailing: 10))
             if isEstimating {
                 HStack(spacing: 10) {
                     ProgressView()
                     Text(stage.map { String(localized: $0.label) } ?? String(localized: "Thinking"))
                         .foregroundStyle(.secondary)
                 }
+                .font(.subheadline)
+                .padding(.horizontal, 4)
+                .transition(.opacity)
             }
         }
     }
 
-    private var foodsSection: some View {
-        Section {
-            if !items.isEmpty {
-                NutritionTotals(nutrition: total)
+    /// Each food on its own card, as in Nutrition Details; tap one to change it.
+    private var itemsSection: some View {
+        section("Items") {
+            VStack(spacing: 10) {
                 ForEach(items) { item in
-                    Button { editingItem = item } label: { FoodItemRow(item: item) }
-                        .buttonStyle(.haptic(.plain))
+                    Button { editingItem = item } label: {
+                        HStack(spacing: 12) {
+                            Text(item.quantity.isEmpty ? item.name : "\(item.name) (\(item.quantity))")
+                                .font(.subheadline)
+                                .foregroundStyle(.primary)
+                                .multilineTextAlignment(.leading)
+                            Spacer(minLength: 8)
+                            Text("\(item.nutrition.calories.rounded0) kcal")
+                                .font(.subheadline.weight(.medium))
+                                .foregroundStyle(.primary)
+                                .monospacedDigit()
+                            Image(systemName: "chevron.right")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(.tertiary)
+                        }
+                        .contentShape(.rect)
+                        .card()
+                    }
+                    .buttonStyle(.haptic(.plain))
+                    .accessibilityHint("Opens the food to change it")
                 }
-                .onDelete { items.remove(atOffsets: $0) }
-            }
-            Button("Search foods", systemImage: "magnifyingglass") { isSearchingFoods = true }
-            Button("Add food manually", systemImage: "plus.circle") { isAddingItem = true }
-            if !reasoning.isEmpty {
-                DisclosureGroup("How Leo estimated this") {
-                    Text(reasoning)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                VStack(spacing: 12) {
+                    if items.isEmpty {
+                        Text(autoEstimate && aiConsent
+                             ? "Tap Done and Leo works out the calories."
+                             : "Use … → Estimate again, scan a barcode, or add foods yourself.")
+                            .font(.subheadline)
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    HStack(spacing: 0) {
+                        Button { isSearchingFoods = true } label: {
+                            Label("Search", systemImage: "magnifyingglass")
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                        }
+                        Divider().frame(height: 22)
+                        Button { isAddingItem = true } label: {
+                            Label("Add manually", systemImage: "plus")
+                                .frame(maxWidth: .infinity, minHeight: 28)
+                        }
+                    }
+                    .font(.subheadline.weight(.medium))
+                    .buttonStyle(.haptic(.plain))
+                    .foregroundStyle(Color.accentColor)
                 }
-            }
-        } header: {
-            Text("Foods")
-        } footer: {
-            if items.isEmpty {
-                Text(autoEstimate && aiConsent
-                     ? "Tap Done and Leo works out the calories, or tap Estimate to check first."
-                     : "Tap Estimate, scan a barcode, or add foods yourself.")
-            } else {
-                Text("Tap a food to adjust it. Estimates are approximate.")
+                .card()
             }
         }
     }
 
-    private var mealSection: some View {
-        Section("Name") {
-            TextField("Name (optional)", text: $title)
+    /// The same section as Nutrition Details: confidence, then Leo's reasoning.
+    private var reasoningSection: some View {
+        section("Leo's thought process") {
+            VStack(alignment: .leading, spacing: 14) {
+                if confidence > 0 {
+                    HStack(spacing: 12) {
+                        ConfidenceRing(score: confidence)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Confidence level")
+                                .font(.footnote)
+                                .foregroundStyle(.secondary)
+                            Text(ConfidenceLevel(score: confidence).label)
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(ConfidenceRing.color(for: confidence))
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                }
+                Text(reasoning)
+                    .font(.subheadline)
+                    .textSelection(.enabled)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .card()
         }
     }
 
-    @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
-        ToolbarItem(placement: .cancellationAction) {
-            Button("Cancel") { dismiss() }
+    private var nameSection: some View {
+        section("Name") {
+            TextField("Optional", text: $title)
+                .font(.subheadline)
+                .card()
         }
-        ToolbarItem(placement: .confirmationAction) {
-            Button("Done") { Task { await saveTapped() } }
-                .fontWeight(.semibold)
-                .disabled(!canSave || isLoadingPhoto || isEstimating)
-        }
-        ToolbarItem(placement: .topBarTrailing) {
-            Menu("More", systemImage: "ellipsis") {
-                Button("Save as quick meal", systemImage: "star") {
-                    savedMealName = title.isEmpty ? kind.title : title
-                    isNamingSavedMeal = true
-                }
-                .disabled(items.isEmpty)
-            }
+    }
+
+    private func section<Content: View>(_ title: LocalizedStringKey, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.body.weight(.medium))
+                .foregroundStyle(.secondary)
+            content()
         }
     }
 
@@ -453,6 +566,7 @@ struct MealEditorView: View {
                 if title.isEmpty { title = result.title }
                 tidy = result.tidy
                 tidySource = trimmedNote
+                estimatedNote = trimmedNote
                 reasoning = result.reasoning
                 confidence = result.confidence
                 sources = result.sources
@@ -489,6 +603,7 @@ struct MealEditorView: View {
                 note = result.items.map(\.name).formatted(.list(type: .and))
                 tidy = ""
                 tidySource = ""
+                estimatedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
                 reasoning = result.reasoning
                 confidence = result.confidence
                 sources = result.sources
@@ -500,7 +615,8 @@ struct MealEditorView: View {
     }
 
     private func saveTapped() async {
-        let wantsEstimate = autoEstimate && items.isEmpty && canEstimate
+        let rewritten = !trimmedNote.isEmpty && trimmedNote != estimatedNote && items.contains { $0.source == .ai }
+        let wantsEstimate = autoEstimate && canEstimate && (items.isEmpty || rewritten)
         // First Done on a new install: ask once, then estimate and save.
         if wantsEstimate && !aiConsent && !aiAsked {
             await estimateTapped(thenSave: true)
@@ -577,6 +693,7 @@ struct MealEditorView: View {
         // The tidy wording was made from the old note; the journal tidies the new one again.
         tidy = ""
         tidySource = ""
+        estimatedNote = note.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private func save() {

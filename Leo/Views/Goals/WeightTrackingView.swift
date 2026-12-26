@@ -158,50 +158,46 @@ struct WeightTrackingView: View {
         let low = ((values.min() ?? 0) - 2).rounded(.down), high = ((values.max() ?? 1) + 1).rounded(.up)
         return Chart {
             ForEach(shown) { entry in
+                AreaMark(x: .value("Date", entry.date),
+                         yStart: .value("Base", low),
+                         yEnd: .value("Weight", unit.value(entry.kilograms)))
+                    .foregroundStyle(LeoChart.area())
+                    .interpolationMethod(.catmullRom)
                 LineMark(x: .value("Date", entry.date), y: .value("Weight", unit.value(entry.kilograms)))
-                    .foregroundStyle(Color.accentColor)
-                    .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                PointMark(x: .value("Date", entry.date), y: .value("Weight", unit.value(entry.kilograms)))
-                    .foregroundStyle(Color.accentColor)
-                    .symbolSize(28)
-                    .opacity(scrubbed == nil || scrubbed?.id == entry.id ? 1 : 0.35)
+                    .foregroundStyle(LeoChart.line())
+                    .lineStyle(LeoChart.lineStroke)
+                    .interpolationMethod(.catmullRom)
+                    .opacity(scrubbed == nil ? 1 : 0.55)
+            }
+            if scrubbed == nil, let last = shown.last {
+                PointMark(x: .value("Date", last.date), y: .value("Weight", unit.value(last.kilograms)))
+                    .symbol { ChartGlowDot() }
             }
             if let scrubbed {
                 RuleMark(x: .value("Selected", scrubbed.date))
-                    .foregroundStyle(Color.primary.opacity(0.35))
-                    .lineStyle(StrokeStyle(lineWidth: 1.5))
-                    .annotation(position: .top, spacing: 4,
-                                overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) {
-                        scrubBubble(scrubbed)
-                    }
+                    .foregroundStyle(Color.accentColor.opacity(0.35))
+                    .lineStyle(StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
                 PointMark(x: .value("Date", scrubbed.date), y: .value("Weight", unit.value(scrubbed.kilograms)))
-                    .foregroundStyle(Color.accentColor)
-                    .symbolSize(110)
-                PointMark(x: .value("Date", scrubbed.date), y: .value("Weight", unit.value(scrubbed.kilograms)))
-                    .foregroundStyle(Color.leoCard)
-                    .symbolSize(30)
+                    .symbol { ChartGlowDot(size: 12) }
             }
             if targetWeight > 0 {
                 RuleMark(y: .value("Goal", unit.value(targetWeight)))
-                    .foregroundStyle(Color.green.opacity(0.8))
-                    .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
-                    .annotation(position: .top, alignment: .leading, spacing: 2) {
-                        Text("Goal").font(.caption).foregroundStyle(.green)
+                    .foregroundStyle(Color.goalGreen.opacity(0.9))
+                    .lineStyle(LeoChart.goalStroke)
+                    .annotation(position: .top, alignment: .trailing, spacing: 4) {
+                        ChartGoalPill(text: "Goal \(unit.format(targetWeight))")
                     }
             }
         }
         .chartYScale(domain: low...high)
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: 4)) { _ in
-                AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                AxisValueLabel(format: .dateTime.day().month(.abbreviated)).font(.caption)
+                AxisValueLabel(format: .dateTime.day().month(.abbreviated))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.secondary)
             }
         }
-        .chartYAxis {
-            AxisMarks(position: .leading, values: .automatic(desiredCount: 6)) { _ in
-                AxisValueLabel().font(.caption)
-            }
-        }
+        .chartYAxis { LeoChart.yAxis(count: 5, position: .leading) }
         .chartOverlay { proxy in
             GeometryReader { geo in
                 Rectangle().fill(.clear).contentShape(.rect)
@@ -219,6 +215,12 @@ struct WeightTrackingView: View {
                             }
                             .onEnded { _ in withAnimation(.snappy(duration: 0.2)) { scrubbed = nil } }
                     )
+                if let scrubbed, let frame = proxy.plotFrame.map({ geo[$0] }),
+                   let px = proxy.position(forX: scrubbed.date) {
+                    ChartBubbleLayer(x: frame.minX + px, width: geo.size.width) {
+                        scrubBubble(scrubbed)
+                    }
+                }
             }
         }
         .sensoryFeedback(.selection, trigger: scrubbed?.id)
@@ -226,6 +228,7 @@ struct WeightTrackingView: View {
         // Screenshot aid: open with the first weigh-in already selected.
         .onAppear { if ProcessInfo.processInfo.arguments.contains("-previewWeightScrub") { scrubbed = shown.first } }
         #endif
+        .chartReveal(span)
         .frame(height: 200)
         .accessibilityLabel("Weight history")
     }
@@ -254,12 +257,14 @@ struct WeightTrackingView: View {
             } else {
                 Label("Logged in Leo", systemImage: "pencil")
                     .font(.caption2.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Color.secondary)
             }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .background(Color.leoCard, in: .rect(cornerRadius: 12, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.06)))
+        .shadow(color: .black.opacity(0.10), radius: 10, y: 4)
         .shadow(color: .black.opacity(0.12), radius: 8, y: 2)
     }
 

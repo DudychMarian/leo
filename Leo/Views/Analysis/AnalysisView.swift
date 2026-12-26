@@ -31,6 +31,9 @@ struct AnalysisView: View {
     @State private var didCopy = false
     /// Goals card: totals for the whole period, or the average day.
     @State private var showsTotals = true
+    /// Calories chart: bars rise from zero on open, and one can be picked to read its value.
+    @State private var barsGrown = false
+    @State private var pickedBar: Date?
     /// Leo's answers, saved on the phone and reused while the period's data is unchanged.
     @State private var adviceStore = AdviceStore.shared
     @State private var loadingKey: String?
@@ -302,36 +305,89 @@ struct AnalysisView: View {
     }
 
     private func caloriesChart(_ s: AnalysisSummary) -> some View {
-        Chart {
+        let unit: Calendar.Component = period == .year ? .month : .day
+        let picked = s.buckets.first { b in pickedBar.map { calendar.isDate($0, equalTo: b.date, toGranularity: unit) } ?? false }
+        let top = max(s.buckets.map(\.calories).max() ?? 0, calorieGoal) * 1.18
+        return Chart {
             ForEach(s.buckets) { bucket in
+                let over = bucket.calories > calorieGoal * 1.1
                 BarMark(
-                    x: .value("Date", bucket.date, unit: period == .year ? .month : .day),
-                    y: .value("Calories", bucket.calories)
+                    x: .value("Date", bucket.date, unit: unit),
+                    y: .value("Calories", barsGrown ? bucket.calories : 0),
+                    width: .ratio(0.62)
                 )
-                .foregroundStyle(bucket.calories > calorieGoal * 1.1 ? Color.pink.gradient : Color.accentColor.gradient)
-                .cornerRadius(5)
+                .foregroundStyle(LeoChart.bar(over ? Color.pink : Color.accentColor))
+                .cornerRadius(7, style: .continuous)
+                .opacity(picked == nil || picked?.id == bucket.id ? 1 : 0.32)
             }
             RuleMark(y: .value("Goal", calorieGoal))
-                .foregroundStyle(Color.goalGreen)
-                .lineStyle(StrokeStyle(lineWidth: 1.2, dash: [4, 3]))
-                .annotation(position: .top, alignment: .leading, spacing: 2) {
-                    Text("Goal").font(.caption).foregroundStyle(Color.goalGreen)
+                .foregroundStyle(Color.goalGreen.opacity(0.9))
+                .lineStyle(LeoChart.goalStroke)
+                .annotation(position: .top, alignment: .trailing, spacing: 4) {
+                    ChartGoalPill(text: "Goal \(Int(calorieGoal).formatted())")
                 }
         }
+        .chartYScale(domain: 0...max(top, 1))
         .chartXAxis {
             AxisMarks(values: .automatic(desiredCount: period == .week ? 7 : 5)) { _ in
-                AxisValueLabel(format: period == .year ? .dateTime.month(.abbreviated) : (period == .week ? .dateTime.weekday(.narrow) : .dateTime.day()))
-                    .font(.caption)
+                AxisValueLabel(format: period == .year ? .dateTime.month(.narrow) : (period == .week ? .dateTime.weekday(.narrow) : .dateTime.day()))
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(Color.secondary)
             }
         }
-        .chartYAxis {
-            AxisMarks(values: .automatic(desiredCount: 3)) { _ in
-                AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                AxisValueLabel().font(.caption)
+        .chartYAxis { LeoChart.yAxis() }
+        .chartOverlay { proxy in
+            GeometryReader { geo in
+                Rectangle().fill(.clear).contentShape(.rect)
+                    .onTapGesture { location in pickBar(at: location.x, proxy: proxy, geo: geo, unit: unit, toggle: true) }
+                    // Hold, then slide across the bars; a plain swipe still scrolls the page.
+                    .gesture(
+                        LongPressGesture(minimumDuration: 0.25)
+                            .sequenced(before: DragGesture(minimumDistance: 0))
+                            .onChanged { value in
+                                if case .second(true, let drag?) = value {
+                                    pickBar(at: drag.location.x, proxy: proxy, geo: geo, unit: unit, toggle: false)
+                                }
+                            }
+                    )
+                if let picked, let frame = proxy.plotFrame.map({ geo[$0] }),
+                   let middle = calendar.dateInterval(of: unit, for: picked.date).map({ $0.start.addingTimeInterval($0.duration / 2) }),
+                   let px = proxy.position(forX: middle) {
+                    ChartBubbleLayer(x: frame.minX + px, width: geo.size.width) {
+                        ChartBubble {
+                            Text(picked.date, format: period == .year ? .dateTime.month(.wide) : .dateTime.weekday(.wide).day().month(.abbreviated))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Text("\(Int(picked.calories).formatted()) kcal")
+                                .font(.headline)
+                                .monospacedDigit()
+                        }
+                    }
+                }
             }
         }
-        .frame(height: 170)
+        .sensoryFeedback(.selection, trigger: pickedBar)
+        .frame(height: 190)
         .card()
+        .onAppear { growBars() }
+        .onChange(of: key) { pickedBar = nil; barsGrown = false; growBars() }
+    }
+
+    private func growBars() {
+        withAnimation(.spring(duration: 0.7, bounce: 0.25).delay(0.05)) { barsGrown = true }
+    }
+
+    private func pickBar(at x: CGFloat, proxy: ChartProxy, geo: GeometryProxy, unit: Calendar.Component, toggle: Bool) {
+        guard let frame = proxy.plotFrame.map({ geo[$0] }),
+              let date: Date = proxy.value(atX: x - frame.minX) else { return }
+        let start = calendar.dateInterval(of: unit, for: date)?.start ?? date
+        withAnimation(.snappy(duration: 0.2)) {
+            if toggle, let pickedBar, calendar.isDate(pickedBar, equalTo: start, toGranularity: unit) {
+                self.pickedBar = nil
+            } else {
+                pickedBar = start
+            }
+        }
     }
 
     @ViewBuilder
@@ -356,22 +412,29 @@ struct AnalysisView: View {
                     }
                 }
                 if all.count > 1 {
-                    Chart(all) { entry in
-                        LineMark(x: .value("Date", entry.date), y: .value("Weight", unit.value(entry.kilograms)))
-                            .foregroundStyle(Color.accentColor)
-                            .lineStyle(StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
-                        PointMark(x: .value("Date", entry.date), y: .value("Weight", unit.value(entry.kilograms)))
-                            .foregroundStyle(Color.accentColor)
-                            .symbolSize(24)
-                    }
-                    .chartYScale(domain: .automatic(includesZero: false))
-                    .chartXAxis(.hidden)
-                    .chartYAxis {
-                        AxisMarks(values: .automatic(desiredCount: 3)) { _ in
-                            AxisGridLine().foregroundStyle(Color.primary.opacity(0.08))
-                            AxisValueLabel().font(.caption)
+                    let values = all.map { unit.value($0.kilograms) }
+                    let low = (values.min() ?? 0) - 0.6, high = (values.max() ?? 1) + 0.6
+                    Chart {
+                        ForEach(all) { entry in
+                            AreaMark(x: .value("Date", entry.date),
+                                     yStart: .value("Base", low),
+                                     yEnd: .value("Weight", unit.value(entry.kilograms)))
+                                .foregroundStyle(LeoChart.area())
+                                .interpolationMethod(.catmullRom)
+                            LineMark(x: .value("Date", entry.date), y: .value("Weight", unit.value(entry.kilograms)))
+                                .foregroundStyle(LeoChart.line())
+                                .lineStyle(LeoChart.lineStroke)
+                                .interpolationMethod(.catmullRom)
+                        }
+                        if let last = all.last {
+                            PointMark(x: .value("Date", last.date), y: .value("Weight", unit.value(last.kilograms)))
+                                .symbol { ChartGlowDot() }
                         }
                     }
+                    .chartYScale(domain: low...high)
+                    .chartXAxis(.hidden)
+                    .chartYAxis { LeoChart.yAxis() }
+                    .chartReveal(key)
                     .frame(height: 120)
                 }
                 Text("\(s.weights.count) \(s.weights.count == 1 ? "weigh-in" : "weigh-ins") in this period")

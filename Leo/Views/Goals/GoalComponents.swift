@@ -536,23 +536,31 @@ struct ProjectionChart: View {
         let start = recent.first?.date ?? .now
         let end = arrival ?? Calendar.current.date(byAdding: .month, value: 3, to: .now)!
         let values = recent.map { unit.value($0.kilograms) } + [unit.value(current), unit.value(target)]
-        let low = (values.min() ?? 0) - 1, high = (values.max() ?? 1) + 1
+        let low = (values.min() ?? 0) - 1.5, high = (values.max() ?? 1) + 2.5
 
         Chart {
             ForEach(recent) { entry in
+                AreaMark(x: .value("Date", entry.date),
+                         yStart: .value("Base", low),
+                         yEnd: .value("Weight", unit.value(entry.kilograms)),
+                         series: .value("Line", "planArea"))
+                    .foregroundStyle(LeoChart.area(Color.accentColor.opacity(0.45)))
+                    .interpolationMethod(.catmullRom)
                 LineMark(x: .value("Date", entry.date), y: .value("Weight", unit.value(entry.kilograms)), series: .value("Line", "past"))
-                    .foregroundStyle(Color.accentColor)
-                    .lineStyle(StrokeStyle(lineWidth: 2.5))
-                PointMark(x: .value("Date", entry.date), y: .value("Weight", unit.value(entry.kilograms)))
-                    .symbol { Circle().strokeBorder(Color.accentColor, lineWidth: 2).background(Circle().fill(.background)).frame(width: 10, height: 10) }
+                    .foregroundStyle(LeoChart.line())
+                    .lineStyle(LeoChart.lineStroke)
+                    .interpolationMethod(.catmullRom)
             }
             if let last = recent.last {
                 PointMark(x: .value("Date", last.date), y: .value("Weight", unit.value(last.kilograms)))
-                    .symbol { Circle().fill(Color.accentColor).frame(width: 12, height: 12).background(Circle().fill(Color.accentColor.opacity(0.2)).frame(width: 26, height: 26)) }
+                    .symbol { ChartGlowDot(size: 12) }
                     .annotation(position: .top, spacing: 6) {
                         Text(unit.value(last.kilograms).oneDecimal).font(.footnote.bold())
                     }
                 if arrival != nil {
+                    // The planned path gets a fainter fill, so past and future read as one shape.
+                    AreaMark(x: .value("Date", end), yStart: .value("Base", low), yEnd: .value("Weight", unit.value(target)), series: .value("Line", "planArea"))
+                        .foregroundStyle(LeoChart.area(Color.accentColor.opacity(0.45)))
                     LineMark(x: .value("Date", last.date), y: .value("Weight", unit.value(last.kilograms)), series: .value("Line", "plan"))
                         .foregroundStyle(Color.accentColor.opacity(0.7))
                         .lineStyle(StrokeStyle(lineWidth: 2, dash: [2, 5]))
@@ -560,10 +568,15 @@ struct ProjectionChart: View {
                         .foregroundStyle(Color.accentColor.opacity(0.7))
                         .lineStyle(StrokeStyle(lineWidth: 2, dash: [2, 5]))
                     PointMark(x: .value("Date", end), y: .value("Weight", unit.value(target)))
-                        .symbol { Circle().strokeBorder(Color.accentColor, lineWidth: 2).background(Circle().fill(.background)).frame(width: 12, height: 12) }
-                        .annotation(position: .top, alignment: .trailing, spacing: 2) {
-                            Image(systemName: "flag").font(.footnote).foregroundStyle(Color.accentColor)
-                        }
+                        .symbol {
+                        Image(systemName: "flag.fill")
+                            .font(.system(size: 10, weight: .bold))
+                            .foregroundStyle(.white)
+                            .frame(width: 22, height: 22)
+                            .background(Color.goalGreen, in: .circle)
+                            .overlay(Circle().strokeBorder(Color.leoCard, lineWidth: 2))
+                            .shadow(color: Color.goalGreen.opacity(0.35), radius: 4, y: 1)
+                    }
                         .annotation(position: .trailing, spacing: 2) {
                             Text(unit.value(target).oneDecimal).font(.caption).foregroundStyle(.secondary)
                         }
@@ -573,7 +586,7 @@ struct ProjectionChart: View {
         .chartYScale(domain: low...high)
         .chartYAxis {
             AxisMarks(values: [high - 0.6, low]) { _ in
-                AxisGridLine(stroke: StrokeStyle(lineWidth: 1)).foregroundStyle(Color.primary.opacity(0.08))
+                AxisGridLine(stroke: StrokeStyle(lineWidth: 1, dash: [2, 4])).foregroundStyle(LeoChart.grid)
             }
         }
         .chartXAxis {
@@ -586,6 +599,7 @@ struct ProjectionChart: View {
             }
         }
         .chartPlotStyle { $0.padding(.trailing, 14) }
+        .chartReveal(target)
         .frame(height: height)
         .accessibilityLabel("Projected weight")
     }

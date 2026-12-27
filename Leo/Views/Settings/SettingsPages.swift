@@ -130,7 +130,7 @@ private struct BiasSlider: View {
                     Capsule().fill(Color.primary.opacity(0.1)).frame(height: 6)
                     Capsule().fill(selection.color).frame(width: x + knob.width / 2, height: 6)
                     Capsule()
-                        .fill(Color(UIColor { $0.userInterfaceStyle == .dark ? .systemGray2 : .white }))
+                        .fill(Color(UIColor { @Sendable traits in traits.userInterfaceStyle == .dark ? .systemGray2 : .white }))
                         .frame(width: knob.width, height: knob.height)
                         .shadow(color: .black.opacity(0.18), radius: 4, y: 1)
                         .offset(x: x)

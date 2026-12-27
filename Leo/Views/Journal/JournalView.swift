@@ -1080,7 +1080,9 @@ struct PageBackground: View {
 
 extension Color {
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
-        Color(UIColor { traits in
+        // @Sendable: SwiftUI also resolves colours on its background render thread during animations,
+        // where a main-actor closure crashes the app.
+        Color(UIColor { @Sendable traits in
             let hex = traits.userInterfaceStyle == .dark ? dark : light
             return UIColor(red: CGFloat((hex >> 16) & 0xFF) / 255,
                            green: CGFloat((hex >> 8) & 0xFF) / 255,

@@ -13,7 +13,7 @@ nonisolated enum WidgetPalette {
     static let track = Color.primary.opacity(0.08)
 
     private static func dynamic(light: (Double, Double, Double), dark: (Double, Double, Double)) -> Color {
-        Color(UIColor { traits in
+        Color(UIColor { @Sendable traits in
             let c = traits.userInterfaceStyle == .dark ? dark : light
             return UIColor(red: c.0, green: c.1, blue: c.2, alpha: 1)
         })

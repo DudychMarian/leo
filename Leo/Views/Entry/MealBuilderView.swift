@@ -422,7 +422,7 @@ private struct SwipeToDelete: ViewModifier {
 
 private extension Color {
     /// A warm red that sits with the app's macro colours, lighter in dark mode.
-    static let deleteRed = Color(UIColor { traits in
+    static let deleteRed = Color(UIColor { @Sendable traits in
         traits.userInterfaceStyle == .dark
             ? UIColor(red: 0.93, green: 0.36, blue: 0.40, alpha: 1)
             : UIColor(red: 0.90, green: 0.27, blue: 0.32, alpha: 1)

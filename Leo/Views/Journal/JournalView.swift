@@ -743,6 +743,7 @@ struct JournalView: View {
     }
 
     private func toggleDictation() async {
+        guard !dictation.isStarting else { return }
         if !dictation.isListening {
             applyLateDictation = false
             isHoldingDictation = true

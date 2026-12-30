@@ -22,7 +22,11 @@ final class Dictation {
     private var ticker: Task<Void, Never>?
     var errorMessage: String?
 
-    private let engine = AVAudioEngine()
+    /// Made fresh for each start: a reused engine keeps the old microphone's format after a switch
+    /// (e.g. to Bluetooth headphones), and installing a tap with that format crashes.
+    @ObservationIgnored private var engine = AVAudioEngine()
+    /// True while `start()` waits for permission, so a second tap on the mic can't start it twice.
+    private(set) var isStarting = false
     private var request: SFSpeechAudioBufferRecognitionRequest?
     private var task: SFSpeechRecognitionTask?
     /// Follows the Dictation Language setting; empty means the iPhone's language.
@@ -42,6 +46,9 @@ final class Dictation {
     }
 
     func start() async {
+        guard !isStarting, !isListening else { return }
+        isStarting = true
+        defer { isStarting = false }
         transcript = ""
         committed = ""
         segment = ""
@@ -62,6 +69,8 @@ final class Dictation {
             errorMessage = String(localized: "Allow microphone and speech recognition for Leo in Settings to dictate meals.")
             return
         }
+        // Cancelled, or stopped by opening another screen, while waiting for permission.
+        guard isStarting, !isCancelled else { return }
         guard let recognizer, recognizer.isAvailable else {
             errorMessage = String(localized: "Dictation isn't available right now.")
             return
@@ -76,7 +85,8 @@ final class Dictation {
             if recognizer.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
             self.request = request
 
-            Self.installTap(on: engine.inputNode, feeding: request, owner: self)
+            engine = AVAudioEngine()
+            try Self.installTap(on: engine.inputNode, feeding: request, owner: self)
             engine.prepare()
             try engine.start()
             task = Self.recognize(request, with: recognizer, owner: self)
@@ -91,6 +101,7 @@ final class Dictation {
     func stop() {
         ticker?.cancel()
         ticker = nil
+        isStarting = false
         guard isListening || request != nil else { return }
         engine.stop()
         engine.inputNode.removeTap(onBus: 0)
@@ -207,14 +218,19 @@ final class Dictation {
         on input: AVAudioInputNode,
         feeding request: SFSpeechAudioBufferRecognitionRequest,
         owner: Dictation
-    ) {
+    ) throws {
         let format = input.outputFormat(forBus: 0)
+        // The microphone has no usable format while something else holds it, such as a phone call.
+        // `installTap` would then raise an Objective-C exception, which Swift can't catch.
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw MicrophoneUnavailable() }
         input.installTap(onBus: 0, bufferSize: 2048, format: format) { buffer, _ in
             request.append(buffer)
             let level = loudness(of: buffer)
             Task { @MainActor in owner.receiveLevel(level) }
         }
     }
+
+    private struct MicrophoneUnavailable: Error {}
 
     /// Loudness of one buffer, mapped from -80...0 dB onto 0...1, wide enough that a quiet room still registers.
     nonisolated private static func loudness(of buffer: AVAudioPCMBuffer) -> Float {
